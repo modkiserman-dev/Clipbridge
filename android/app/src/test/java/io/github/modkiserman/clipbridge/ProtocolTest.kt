@@ -47,6 +47,7 @@ class ProtocolTest {
 
     @Test fun pairingSendAndRotate() = runBlocking {
         val relay = MemoryRelay()
+        Sync.answerTimeoutMs = 1_000
         val a = DeviceState(MemoryStore(), "A"); val b = DeviceState(MemoryStore(), "B"); val c = DeviceState(MemoryStore(), "C")
         val syncA = Sync(relay, a, "windows"); val syncB = Sync(relay, b); val syncC = Sync(relay, c)
         val gotB = mutableListOf<Clip>(); val gotC = mutableListOf<Clip>()
@@ -80,8 +81,9 @@ class ProtocolTest {
             until("B shows online") { bOnA() }
             syncB.sayBye()
             until("closed device shows offline at once") { !bOnA() }
-            syncB.send("text/plain", "다시".toByteArray())
-            until("online again after next message") { bOnA() }
+            delay(Sync.answerTimeoutMs)
+            syncA.send("text/plain", "거기 있나요".toByteArray())
+            until("sending asks offline devices, and an answer shows them online again") { bOnA() }
 
             val old = a.currentGroup
             syncA.remove(c.deviceId)

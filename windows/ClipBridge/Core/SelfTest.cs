@@ -40,6 +40,7 @@ static class SelfTest
             Check(a.Group.Root != b.Group.Root, "Each device starts in its own group");
 
             var relay = new MemoryRelay();
+            Sync.AnswerTimeout = TimeSpan.FromSeconds(1);
             await using var syncA = new Sync(relay, a);
             await using var syncB = new Sync(relay, b, "android");
             await using var syncC = new Sync(relay, c, "android");
@@ -104,8 +105,9 @@ static class SelfTest
             Check(syncA.IsOnline(a.Members.First(m => m.Key == b.DeviceId).Value), "Other device shows as online");
             await syncB.SayBye(TimeSpan.FromSeconds(5));
             await Until(() => !syncA.IsOnline(a.Members.First(m => m.Key == b.DeviceId).Value), "Closed device shows as offline at once");
-            await syncB.Send("text/plain", Encoding.UTF8.GetBytes("다시 켜짐"));
-            await Until(() => syncA.IsOnline(a.Members.First(m => m.Key == b.DeviceId).Value), "Device shows as online again after its next message");
+            await Task.Delay(Sync.AnswerTimeout);
+            await syncA.Send("text/plain", Encoding.UTF8.GetBytes("거기 있나요"));
+            await Until(() => syncA.IsOnline(a.Members.First(m => m.Key == b.DeviceId).Value), "Sending asks offline devices, and an answer shows them online again");
             Check(await Rejects(() => syncA.Send("text/plain", new byte[Protocol.MaxData + 1])), "Oversized clip is refused");
 
             // Tampered and foreign messages are ignored.

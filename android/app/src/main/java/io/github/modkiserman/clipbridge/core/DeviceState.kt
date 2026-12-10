@@ -89,18 +89,30 @@ class DeviceState(private val store: SecureStore, private val defaultName: Strin
         if (!keepMembers) members = emptyMap()
     }
 
-    fun seeMember(id: String, memberName: String, platform: String?, pub: String?) {
+    /** Records a message from a device, sent at [at] (its own clock, capped at now). */
+    fun seeMember(id: String, memberName: String, platform: String?, pub: String?, at: Long) {
         if (id == deviceId) return
+        val t = minOf(at, Crypto.now())
         update {
             val old = members[id]
-            members = members + (id to Member(Crypto.cleanName(memberName, "기기"), platform ?: old?.platform ?: "", pub ?: old?.pub, Crypto.now()))
+            val newer = old == null || t > old.lastSeen
+            members = members + (id to Member(Crypto.cleanName(memberName, "기기"), platform ?: old?.platform ?: "", pub ?: old?.pub,
+                if (newer) t else old!!.lastSeen, if (newer) false else old!!.away))
         }
     }
 
     /** Marks a device as closed, so it shows as offline at once. */
-    fun markAway(id: String) = update {
-        val old = members[id]
-        if (old != null && !old.away) members = members + (id to old.copy(away = true, lastSeen = Crypto.now()))
+    fun markAway(id: String, at: Long) {
+        val t = minOf(at, Crypto.now())
+        update {
+            val old = members[id]
+            if (old != null && t >= old.lastSeen) members = members + (id to old.copy(away = true, lastSeen = t))
+        }
+    }
+
+    /** Marks the devices that sent nothing since [since] as offline. */
+    fun markSilentAway(since: Long) = update {
+        members = members.mapValues { (id, v) -> if (id != deviceId && !v.away && v.lastSeen < since) v.copy(away = true) else v }
     }
 
     fun removeMember(id: String) = update { members = members - id }

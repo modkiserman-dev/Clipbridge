@@ -52,12 +52,10 @@ fun InfoTitle(title: String, info: String?, modifier: Modifier = Modifier, style
 fun DeviceTiles(app: App) {
     val revision by app.revision.collectAsState()
     val status by app.sync.status.collectAsState()
-    var tick by remember { mutableIntStateOf(0) }
-    LaunchedEffect(Unit) { while (true) { kotlinx.coroutines.delay(30_000); tick++ } } // Online/offline also changes with time.
-    val members = remember(revision, status, tick) { app.state.memberList.sortedBy { it.second.name } }
+    val members = remember(revision, status) { app.state.memberList.sortedBy { it.second.name } }
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
         members.forEach { (_, m) ->
-            val online = remember(revision, status, tick) { app.sync.isOnline(m) }
+            val online = remember(revision, status) { app.sync.isOnline(m) }
             Column(Modifier.width(80.dp).padding(vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Icon(
                     if (m.platform == "windows") Icons.Filled.Laptop else Icons.Filled.Smartphone,

@@ -18,10 +18,13 @@ public sealed class Sync : IAsyncDisposable
     CancellationTokenSource? round;
     Task? loop;
     volatile bool needHello = true;
-    long lastAnswer;
-    /// <summary>A device counts as online when it was heard from within this time (devices say hello every 4 minutes).</summary>
-    public static readonly TimeSpan OnlineWindow = TimeSpan.FromMinutes(10);
-    static readonly TimeSpan HeartbeatInterval = TimeSpan.FromMinutes(4);
+    long lastAnswer, lastAsk;
+    /// <summary>Devices heard from within this time are not asked again when a clip is sent.</summary>
+    public static readonly TimeSpan FreshWindow = TimeSpan.FromMinutes(10);
+    /// <summary>A device that does not answer within this time is shown as offline.</summary>
+    public static TimeSpan AnswerTimeout { get; set; } = TimeSpan.FromSeconds(30);
+    /// <summary>Allowed clock difference between devices when matching answers to a question.</summary>
+    const long ClockSlack = 120_000;
 
     public DeviceState State { get; }
     public SyncState Status { get; private set; } = SyncState.Connecting;
@@ -59,8 +62,12 @@ public sealed class Sync : IAsyncDisposable
             try
             {
                 Set(SyncState.Connecting, failures == 0 ? "연결 중" : "다시 연결 중");
-                if (needHello) { needHello = false; try { await SendHello(current.Token, ask: true); } catch { needHello = true; throw; } }
-                _ = Heartbeat(current.Token);
+                if (needHello)
+                {
+                    needHello = false;
+                    try { await SendHello(current.Token, ask: true); } catch { needHello = true; throw; }
+                    ExpectAnswers();
+                }
                 string since = State.Cursor ?? "12h";
                 var subscription = relay.Subscribe(group.Server, group.Topic, since, async ev =>
                 {
@@ -87,22 +94,24 @@ public sealed class Sync : IAsyncDisposable
         }
     }
 
-    /// <summary>Says hello every few minutes so the other devices can show this one as online.</summary>
-    async Task Heartbeat(CancellationToken cancellation)
+    /// <summary>Gives the other devices a moment to answer, then shows the silent ones as offline.</summary>
+    void ExpectAnswers()
     {
-        try
+        long since = Crypto.Now - ClockSlack;
+        Interlocked.Exchange(ref lastAsk, Crypto.Now);
+        _ = Task.Run(async () =>
         {
-            while (!cancellation.IsCancellationRequested)
-            {
-                await Task.Delay(HeartbeatInterval, cancellation);
-                try { await SendHello(cancellation); } catch (Exception e) when (e is not OperationCanceledException) { }
-            }
-        }
-        catch (OperationCanceledException) { }
+            try { await Task.Delay(AnswerTimeout, lifetime.Token); } catch { return; }
+            if (Status == SyncState.Online) State.MarkSilentAway(since);
+        });
     }
 
-    /// <summary>True when the device was heard from recently and this device is connected.</summary>
-    public bool IsOnline(Member member) => Status == SyncState.Online && !member.Away && Crypto.Now - member.LastSeen < (long)OnlineWindow.TotalMilliseconds;
+    /// <summary>True when a device should be asked to answer: it was not heard from lately or looked offline.</summary>
+    bool NeedsCheck() => Crypto.Now - Interlocked.Read(ref lastAsk) > (long)AnswerTimeout.TotalMilliseconds
+        && State.Members.Any(m => m.Value.Away || Crypto.Now - m.Value.LastSeen > (long)FreshWindow.TotalMilliseconds);
+
+    /// <summary>True unless the device closed or did not answer the last check, and this device is connected.</summary>
+    public bool IsOnline(Member member) => Status == SyncState.Online && !member.Away;
 
     static string Short(Exception e) => e is HttpRequestException ? "인터넷 연결 확인" : e.Message;
 
@@ -132,7 +141,7 @@ public sealed class Sync : IAsyncDisposable
             {
                 case "hello":
                     bool known = State.Members.Any(x => x.Key == m.From);
-                    State.SeeMember(m.From, m.Name ?? "", m.Platform, m.Pub);
+                    State.SeeMember(m.From, m.Name ?? "", m.Platform, m.Pub, m.Time);
                     bool fresh = m.Time > Crypto.Now - 600_000;
                     // Introduce ourselves to a new member, and answer a device that just came online.
                     if ((!known && m.Time > startedAt - 600_000) || (m.Ask == true && fresh && Crypto.Now - Interlocked.Read(ref lastAnswer) > 20_000))
@@ -142,13 +151,15 @@ public sealed class Sync : IAsyncDisposable
                     }
                     break;
                 case "bye":
-                    State.MarkAway(m.From);
+                    State.MarkAway(m.From, m.Time);
                     break;
                 case "leave":
                     State.RemoveMember(m.From);
                     break;
                 case "clip":
-                    State.SeeMember(m.From, m.Name ?? "", null, null);
+                    State.SeeMember(m.From, m.Name ?? "", null, null, m.Time);
+                    // The sender asks when it has not heard from some devices lately: answer so it shows this one as online.
+                    if (m.Ask == true && m.Time > Crypto.Now - 600_000) await SendHello(cancellation);
                     var clip = await ReadClip(group, m, ev, cancellation);
                     if (clip != null && Received != null) await Received(clip, m.Time > startedAt - 120_000 && m.Time > Crypto.Now - 600_000);
                     break;
@@ -208,17 +219,19 @@ public sealed class Sync : IAsyncDisposable
         Protocol.ValidateContent(mime, data);
         var g = State.Group;
         id ??= Guid.NewGuid().ToString();
+        bool ask = NeedsCheck();
         bool inline = mime == "text/plain" && data.Length <= Protocol.MaxInlineText;
         var m = new Message
         {
             Type = "clip", Id = id, From = State.DeviceId, Name = State.Name, Time = Crypto.Now, Mime = mime, Size = data.Length, Sha = Crypto.Sha(data),
-            Text = inline ? Encoding.UTF8.GetString(data) : null, Blob = inline ? null : true,
+            Text = inline ? Encoding.UTF8.GetString(data) : null, Blob = inline ? null : true, Ask = ask ? true : null,
         };
         byte[]? blob = inline ? null : Crypto.Seal(g.EncKey, data, Protocol.BlobAad(id));
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellation, lifetime.Token);
         var watch = System.Diagnostics.Stopwatch.StartNew();
         await relay.Publish(g.Server, g.Topic, Protocol.Encode(m, g.EncKey, Protocol.MsgAad), blob, linked.Token);
         AppPaths.WriteLog($"보냄: {mime} {(blob?.Length ?? data.Length) / 1024} KB, 올리기 {watch.ElapsedMilliseconds} ms");
+        if (ask) ExpectAnswers();
         return new Clip(id, State.DeviceId, State.Name, m.Time, mime, data);
     }
 

@@ -31,6 +31,7 @@ class Sync(private val relay: Relay, val state: DeviceState, private val platfor
     private var round: Job? = null
     @Volatile private var needHello = true
     @Volatile private var lastAnswer = 0L
+    @Volatile private var lastAsk = 0L
     private val _status = MutableStateFlow(SyncState(SyncStatus.Connecting, "연결 중"))
     val status: StateFlow<SyncState> = _status
 
@@ -75,7 +76,11 @@ class Sync(private val relay: Relay, val state: DeviceState, private val platfor
             val group = state.currentGroup
             try {
                 set(SyncStatus.Connecting, if (failures == 0) "연결 중" else "다시 연결 중")
-                if (needHello) { needHello = false; try { sendHello(ask = true) } catch (e: Exception) { needHello = true; throw e } }
+                if (needHello) {
+                    needHello = false
+                    try { sendHello(ask = true) } catch (e: Exception) { needHello = true; throw e }
+                    expectAnswers()
+                }
                 val since = state.currentCursor ?: "12h"
                 val job = scope.async {
                     relay.subscribe(group.server, group.topic, since) { ev ->
@@ -84,13 +89,6 @@ class Sync(private val relay: Relay, val state: DeviceState, private val platfor
                     }
                 }
                 round = job
-                val beat = scope.launch {
-                    while (true) {
-                        delay(HEARTBEAT_MS)
-                        try { sendHello() } catch (e: CancellationException) { throw e } catch (_: Exception) { }
-                    }
-                }
-                job.invokeOnCompletion { beat.cancel() }
                 // An open stream only reports itself once data arrives; treat it as online after a moment.
                 val ended = withTimeoutOrNull(1500) { job.join(); true } ?: false
                 if (!ended) { failures = 0; set(SyncStatus.Online, "연결됨") }
@@ -113,6 +111,20 @@ class Sync(private val relay: Relay, val state: DeviceState, private val platfor
         }
     }
 
+    /** Gives the other devices a moment to answer, then shows the silent ones as offline. */
+    private fun expectAnswers() {
+        val since = Crypto.now() - CLOCK_SLACK_MS
+        lastAsk = Crypto.now()
+        scope.launch {
+            delay(answerTimeoutMs)
+            if (_status.value.status == SyncStatus.Online) state.markSilentAway(since)
+        }
+    }
+
+    /** True when devices should be asked to answer: some were not heard from lately or looked offline. */
+    private fun needsCheck() = Crypto.now() - lastAsk > answerTimeoutMs &&
+        state.memberList.any { it.second.away || Crypto.now() - it.second.lastSeen > FRESH_MS }
+
     private fun resubscribe() {
         needHello = true
         round?.cancel()
@@ -132,7 +144,7 @@ class Sync(private val relay: Relay, val state: DeviceState, private val platfor
             when (m.type) {
                 "hello" -> {
                     val known = state.memberList.any { it.first == from }
-                    state.seeMember(from, m.name ?: "", m.platform, m.pub)
+                    state.seeMember(from, m.name ?: "", m.platform, m.pub, m.time)
                     val fresh = m.time > Crypto.now() - 600_000
                     // Introduce ourselves to a new member, and answer a device that just came online.
                     if ((!known && m.time > startedAt - 600_000) || (m.ask == true && fresh && Crypto.now() - lastAnswer > 20_000)) {
@@ -140,10 +152,12 @@ class Sync(private val relay: Relay, val state: DeviceState, private val platfor
                         sendHello()
                     }
                 }
-                "bye" -> state.markAway(from)
+                "bye" -> state.markAway(from, m.time)
                 "leave" -> state.removeMember(from)
                 "clip" -> {
-                    state.seeMember(from, m.name ?: "", null, null)
+                    state.seeMember(from, m.name ?: "", null, null, m.time)
+                    // The sender asks when it has not heard from some devices lately: answer so it shows this one as online.
+                    if (m.ask == true && m.time > Crypto.now() - 600_000) sendHello()
                     val clip = readClip(group, m, ev) ?: return
                     onReceived?.invoke(clip, m.time > startedAt - 120_000 && m.time > Crypto.now() - 600_000)
                 }
@@ -190,7 +204,7 @@ class Sync(private val relay: Relay, val state: DeviceState, private val platfor
     }
 
     /** True when the device was heard from recently and this device is connected. */
-    fun isOnline(member: Member) = _status.value.status == SyncStatus.Online && !member.away && Crypto.now() - member.lastSeen < ONLINE_MS
+    fun isOnline(member: Member) = _status.value.status == SyncStatus.Online && !member.away
 
     private suspend fun sendHello(ask: Boolean = false) {
         val g = state.currentGroup
@@ -203,12 +217,14 @@ class Sync(private val relay: Relay, val state: DeviceState, private val platfor
         Protocol.validateContent(mime, data)
         val g = state.currentGroup
         val inline = mime == "text/plain" && data.size <= Protocol.MAX_INLINE_TEXT
-        val m = Message("clip", id = id, from = state.deviceId, name = state.displayName, time = Crypto.now(), mime = mime, size = data.size.toLong(),
+        val ask = needsCheck()
+        val m = Message("clip", ask = if (ask) true else null, id = id, from = state.deviceId, name = state.displayName, time = Crypto.now(), mime = mime, size = data.size.toLong(),
             sha = Crypto.sha(data), text = if (inline) String(data, Charsets.UTF_8) else null, blob = if (inline) null else true)
         val blob = if (inline) null else Crypto.seal(g.encKey, data, Protocol.blobAad(id))
         val started = System.currentTimeMillis()
         relay.publish(g.server, g.topic, Protocol.encode(m, g.encKey, Protocol.MSG_AAD), blob)
         log("보냄: $mime ${(blob?.size ?: data.size) / 1024} KB, 올리기 ${System.currentTimeMillis() - started} ms")
+        if (ask) expectAnswers()
         Clip(id, state.deviceId, state.displayName, m.time, mime, data)
     }
 
@@ -271,8 +287,11 @@ class Sync(private val relay: Relay, val state: DeviceState, private val platfor
     fun close() = scope.cancel()
 
     companion object {
-        /** Devices say hello every 4 minutes; one heard from within 10 minutes counts as online. */
-        const val HEARTBEAT_MS = 4 * 60_000L
-        const val ONLINE_MS = 10 * 60_000L
+        /** Devices heard from within this time are not asked again when a clip is sent. */
+        const val FRESH_MS = 10 * 60_000L
+        /** Allowed clock difference between devices when matching answers to a question. */
+        const val CLOCK_SLACK_MS = 120_000L
+        /** A device that does not answer within this time is shown as offline. */
+        @Volatile var answerTimeoutMs = 30_000L
     }
 }
