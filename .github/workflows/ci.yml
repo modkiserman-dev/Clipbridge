@@ -36,6 +36,7 @@ jobs:
             Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=(Get-Date).AddMinutes(-1)} -ErrorAction SilentlyContinue |
               Where-Object { $_.Message -match 'ClipBridge' } | Select-Object -First 3 | ForEach-Object { $_.Message }
             if (-not $alive) { throw "$label did not stay open" }
+            if ((Test-Path $log) -and (Select-String -Path $log -Pattern 'Exception' -Quiet)) { throw "$label logged an error" }
           }
           Smoke "out/ClipBridge.exe" "fresh start"
           Remove-Item -Recurse -Force "$env:LOCALAPPDATA\ClipBridge" -ErrorAction SilentlyContinue
