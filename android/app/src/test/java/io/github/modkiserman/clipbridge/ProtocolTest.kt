@@ -1,0 +1,103 @@
+package io.github.modkiserman.clipbridge
+
+import io.github.modkiserman.clipbridge.core.*
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.*
+import org.junit.Test
+import java.nio.file.Files
+
+/** Same vectors as the Windows self-test, so both apps provably speak the same protocol. */
+class ProtocolTest {
+    private val root = ByteArray(32) { it.toByte() }
+    private val group = Group(Group.DEFAULT_SERVER, Crypto.b64(root))
+
+    @Test fun groupDerivation() {
+        assertEquals("cb1-20ctEHSpI4IXDjRd_2uS6aZ69ynA7ylB", group.topic)
+        assertEquals("D-gUI4Qg5-43A8hDU5LEk-VyDAcbqXaC9HGGfIl7Npg", Crypto.b64(group.encKey))
+    }
+
+    @Test fun pairCodeDerivation() {
+        val (topic, key) = PairCode.derive("K7M2")
+        assertEquals("cb1p-QKyDePaWTi1GsN4BZKhsxUoJ", topic)
+        assertEquals("Vhng2lEn-N9ME3PQhtgeVTNUKjffELrmMrunsTYoF3o", Crypto.b64(key))
+        assertEquals("8518", PairCode.sas(ByteArray(32) { 0x11 }))
+        assertEquals("K7M2", PairCode.normalize("k7m2"))
+        assertEquals("011A", PairCode.normalize("O1L-A"))
+        assertNull(PairCode.normalize("K7MU"))
+    }
+
+    @Test fun decryptsOtherImplementation() {
+        val m = Protocol.decode("AQABAgMEBQYHCAkKC1KykVxDWF20xnfg_rPK3lT9jLoXPv7obOJgvwDNAymuw4BMquxulWoU1i4", group.encKey, Protocol.MSG_AAD)
+        assertEquals("hello", m.type)
+        assertEquals("x", m.from)
+    }
+
+    @Test fun messageRoundTrip() {
+        val m = Message("rotate", from = "a", time = 5, eph = "e", keys = mapOf("b" to "k"), removed = listOf("c"))
+        val back = Protocol.decode(Protocol.encode(m, group.encKey, Protocol.MSG_AAD), group.encKey, Protocol.MSG_AAD)
+        assertEquals(m, back)
+    }
+
+    @Test fun ecdhAgreesBothWays() {
+        val a = Crypto.newKey(); val b = Crypto.newKey()
+        assertArrayEquals(Crypto.agree(a.private, Crypto.publicText(b)), Crypto.agree(b.private, Crypto.publicText(a)))
+    }
+
+    @Test fun pairingSendAndRotate() = runBlocking {
+        val relay = MemoryRelay()
+        val a = DeviceState(MemoryStore(), "A"); val b = DeviceState(MemoryStore(), "B"); val c = DeviceState(MemoryStore(), "C")
+        val syncA = Sync(relay, a, "windows"); val syncB = Sync(relay, b); val syncC = Sync(relay, c)
+        val gotB = mutableListOf<Clip>(); val gotC = mutableListOf<Clip>()
+        syncB.onReceived = { clip, _ -> synchronized(gotB) { gotB.add(clip) } }
+        syncC.onReceived = { clip, _ -> synchronized(gotC) { gotC.add(clip) } }
+        listOf(syncA, syncB, syncC).forEach { it.start() }
+        try {
+            val invite = syncA.invite()
+            var sasA: String? = null
+            invite.start({ r -> sasA = r.sas; runBlocking { invite.approve(r) } }, {})
+            var sasB: String? = null
+            withTimeout(20_000) { syncB.join(Group.DEFAULT_SERVER, invite.code.lowercase()) { sasB = it } }
+            withTimeout(20_000) { syncC.join(Group.DEFAULT_SERVER, invite.code) {} }
+            invite.close()
+            assertEquals(a.currentGroup, b.currentGroup)
+            assertEquals(a.currentGroup, c.currentGroup)
+            assertNotNull(sasA); assertEquals(sasA, sasB)
+
+            suspend fun until(what: String, check: () -> Boolean) { withTimeout(10_000) { while (!check()) delay(20) } ; assertTrue(what, check()) }
+            until("members known") { a.memberList.size == 2 }
+
+            syncA.send("text/plain", "안녕".toByteArray())
+            until("text arrives") { synchronized(gotB) { gotB.any { it.text() == "안녕" } } && synchronized(gotC) { gotC.size == 1 } }
+            val long = "긴 텍스트 ".repeat(2000)
+            syncB.send("text/plain", long.toByteArray())
+            until("blob arrives") { synchronized(gotC) { gotC.any { it.text() == long } } }
+
+            val old = a.currentGroup
+            syncA.remove(c.deviceId)
+            until("rotation followed") { b.currentGroup == a.currentGroup && b.currentGroup != old }
+            assertEquals(old, c.currentGroup)
+            val before = gotC.size
+            syncA.send("text/plain", "after".toByteArray())
+            until("still delivered") { synchronized(gotB) { gotB.any { it.text() == "after" } } }
+            delay(200)
+            assertEquals(before, gotC.size)
+        } finally {
+            listOf(syncA, syncB, syncC).forEach { it.close() }
+        }
+    }
+
+    @Test fun historyKeepsFiftyPerKind() {
+        val dir = Files.createTempDirectory("history").toFile()
+        val h = History(dir)
+        repeat(60) { h.add(Clip(java.util.UUID.randomUUID().toString(), "x", "기기", 0, "text/plain", "item $it".toByteArray())) }
+        assertEquals(History.MAX_PER_KIND, h.items(HistoryKind.Text).size)
+        assertEquals("item 59", h.items(HistoryKind.Text)[0].text)
+        val pinned = h.items(HistoryKind.Text).last()
+        h.togglePin(pinned.id)
+        h.add(Clip(java.util.UUID.randomUUID().toString(), "x", "기기", 0, "text/plain", "newest".toByteArray()))
+        assertTrue(h.items(HistoryKind.Text).any { it.id == pinned.id })
+        assertEquals(h.items(HistoryKind.Text).size, History(dir).items(HistoryKind.Text).size)
+    }
+}

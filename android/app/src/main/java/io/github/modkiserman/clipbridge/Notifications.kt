@@ -1,0 +1,47 @@
+package io.github.modkiserman.clipbridge
+
+import android.Manifest
+import android.app.Notification
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import io.github.modkiserman.clipbridge.core.Clip
+
+object Notifications {
+    const val SERVICE_ID = 1
+    private const val RECEIVED_ID = 2
+
+    private fun openApp(context: Context, page: String? = null): PendingIntent =
+        PendingIntent.getActivity(context, page.hashCode(), Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            page?.let { putExtra(MainActivity.EXTRA_PAGE, it) }
+        }, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+
+    fun service(context: Context, text: String): Notification =
+        NotificationCompat.Builder(context, App.CHANNEL_SERVICE)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("ClipBridge 수신 대기 중")
+            .setContentText(text)
+            .setOngoing(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setContentIntent(openApp(context))
+            .build()
+
+    fun received(context: Context, clip: Clip, copied: Boolean) {
+        if (context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+        val body = if (clip.isImage) (if (copied) "이미지가 클립보드에 복사되었습니다." else "이미지를 받았습니다.")
+        else clip.text().replace('\n', ' ').take(120)
+        val n = NotificationCompat.Builder(context, App.CHANNEL_RECEIVED)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("${clip.fromName}에서 받음")
+            .setContentText(body)
+            .setAutoCancel(true)
+            .setContentIntent(openApp(context, "history"))
+            .build()
+        NotificationManagerCompat.from(context).notify(RECEIVED_ID, n)
+    }
+}

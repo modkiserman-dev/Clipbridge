@@ -24,6 +24,8 @@ object PairCode {
     const val ITERATIONS = 100_000
     private val random = SecureRandom()
 
+    fun display(code: String) = code
+
     fun generate(): String = (1..LENGTH).map { ALPHABET[random.nextInt(ALPHABET.length)] }.joinToString("")
 
     fun normalize(input: String): String? {
