@@ -8,7 +8,7 @@ public enum HistoryKind { Text, Image }
 
 public sealed record HistoryItem(string Id, HistoryKind Kind, long Time, string Origin, string? Text, string? File, bool Pinned = false);
 
-/// <summary>Keeps the latest 50 texts and 50 images (pinned items are kept in addition) under %LOCALAPPDATA%\ClipBridge\history.</summary>
+/// <summary>Keeps the latest texts and images (up to 50 each, pinned items in addition) under %LOCALAPPDATA%\ClipBridge\history.</summary>
 public sealed class History
 {
     public const int MaxPerKind = 50;
@@ -18,6 +18,8 @@ public sealed class History
     readonly string index;
     List<HistoryItem> items = new();
     public event Action? Changed;
+    /// <summary>How many unpinned items of each kind to keep (0 to 50).</summary>
+    public Func<HistoryKind, int> Limit { get; set; } = _ => MaxPerKind;
 
     public History(string dir)
     {
@@ -36,6 +38,8 @@ public sealed class History
 
     public string ImagePath(HistoryItem item) => Path.Combine(dir, item.File!);
 
+    public static string ImageMime(HistoryItem item) => item.File != null && item.File.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase) ? "image/jpeg" : "image/png";
+
     public HistoryItem? Add(Clip clip, string? origin = null)
     {
         origin ??= clip.FromName;
@@ -48,6 +52,7 @@ public sealed class History
             if (clip.Mime == "text/plain")
             {
                 string text = Encoding.UTF8.GetString(raw);
+                if (Limit(HistoryKind.Text) <= 0) return null;
                 if (string.IsNullOrWhiteSpace(text) || text.Length > MaxTextLength) return null;
                 var same = items.FirstOrDefault(i => i.Kind == HistoryKind.Text && i.Text == text);
                 if (same != null) items.Remove(same);
@@ -55,7 +60,8 @@ public sealed class History
             }
             else
             {
-                string name = Convert.ToHexString(SHA256.HashData(raw)).ToLowerInvariant()[..32] + ".png";
+                if (Limit(HistoryKind.Image) <= 0) return null;
+                string name = Convert.ToHexString(SHA256.HashData(raw)).ToLowerInvariant()[..32] + (clip.Mime == "image/jpeg" ? ".jpg" : ".png");
                 var same = items.FirstOrDefault(i => i.Kind == HistoryKind.Image && i.File == name);
                 if (same != null) items.Remove(same);
                 else System.IO.File.WriteAllBytes(Path.Combine(dir, name), raw);
@@ -71,7 +77,7 @@ public sealed class History
 
     void Trim(HistoryKind kind)
     {
-        var extra = items.Where(i => i.Kind == kind && !i.Pinned).OrderByDescending(i => i.Time).Skip(MaxPerKind).ToList();
+        var extra = items.Where(i => i.Kind == kind && !i.Pinned).OrderByDescending(i => i.Time).Skip(Math.Clamp(Limit(kind), 0, MaxPerKind)).ToList();
         foreach (var old in extra) Delete(old);
     }
 
@@ -97,6 +103,13 @@ public sealed class History
             Trim(items[at].Kind);
             Save();
         }
+        Changed?.Invoke();
+    }
+
+    /// <summary>Applies a lowered limit right away.</summary>
+    public void Enforce()
+    {
+        lock (sync) { Trim(HistoryKind.Text); Trim(HistoryKind.Image); Save(); }
         Changed?.Invoke();
     }
 

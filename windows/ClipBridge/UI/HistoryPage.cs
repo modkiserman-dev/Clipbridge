@@ -5,7 +5,7 @@ class HistoryPage : Page
     readonly MainForm shell;
     readonly FlatButton imagesTab = new("이미지");
     readonly FlatButton textsTab = new("텍스트");
-    readonly TextBox search = new() { Width = 260, PlaceholderText = "텍스트 검색", Margin = new Padding(16, 4, 8, 0) };
+    readonly TextBox search = new() { Width = 260, PlaceholderText = "텍스트 검색", Margin = new Padding(16, 4, 8, 0), BackColor = Theme.Surface, ForeColor = Theme.Text };
     readonly FlowLayoutPanel grid = new() { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = true, BackColor = Theme.Background, Margin = new Padding(0, 8, 0, 0) };
     readonly Label empty;
     readonly Label hint;
@@ -15,7 +15,7 @@ class HistoryPage : Page
     public HistoryPage(MainForm shell) : base("클립보드 기록")
     {
         this.shell = shell;
-        hint = Caption($"주고받은 텍스트와 이미지를 각각 최근 {History.MaxPerKind}개까지 보관합니다. 누르면 바로 복사되고, 오른쪽 클릭으로 고정·저장·삭제할 수 있습니다. 고정한 항목은 지워지지 않습니다.", Theme.Body, Theme.Muted);
+        hint = Caption("", Theme.Body, Theme.Muted);
         Column.Controls.Add(hint);
         var clear = FlatButton.Danger("고정 안 한 항목 모두 지우기");
         clear.Click += (_, _) =>
@@ -32,7 +32,7 @@ class HistoryPage : Page
         empty = Caption("", Theme.Body, Theme.Muted);
         Column.Controls.Add(empty);
         Column.Controls.Add(grid);
-        shell.History.Changed += () => shell.OnUi(() => { dirty = true; if (Visible) Fill(); });
+        Watch(h => shell.History.Changed += h, h => shell.History.Changed -= h, () => shell.OnUi(() => { if (IsDisposed) return; dirty = true; if (Visible) Fill(); }));
         ShowKind(HistoryKind.Image);
     }
 
@@ -54,6 +54,7 @@ class HistoryPage : Page
     void Fill()
     {
         dirty = false;
+        hint.Text = $"최근 텍스트 {shell.Settings.HistoryTexts}개, 이미지 {shell.Settings.HistoryImages}개까지 보관합니다(설정에서 변경). 누르면 바로 복사되고, 핀을 누르면 고정됩니다. 고정한 항목은 지워지지 않습니다. 오른쪽 클릭으로 저장·삭제할 수 있습니다.";
         grid.SuspendLayout();
         foreach (Control c in grid.Controls.Cast<Control>().ToList()) c.Dispose();
         grid.Controls.Clear();
@@ -74,12 +75,32 @@ class HistoryPage : Page
         if (item.Kind == HistoryKind.Image)
             menu.Items.Add("파일로 저장…", null, (_, _) =>
             {
-                using var dialog = new SaveFileDialog { Filter = "PNG 이미지|*.png", FileName = $"ClipBridge-{DateTimeOffset.FromUnixTimeMilliseconds(item.Time).ToLocalTime():yyyyMMdd-HHmmss}.png" };
+                string ext = History.ImageMime(item) == "image/jpeg" ? "jpg" : "png";
+                using var dialog = new SaveFileDialog { Filter = $"{ext.ToUpperInvariant()} 이미지|*.{ext}", FileName = $"ClipBridge-{DateTimeOffset.FromUnixTimeMilliseconds(item.Time).ToLocalTime():yyyyMMdd-HHmmss}.{ext}" };
                 if (dialog.ShowDialog() == DialogResult.OK) File.Copy(shell.History.ImagePath(item), dialog.FileName, true);
             });
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("삭제", null, (_, _) => shell.History.Remove(item.Id));
         return menu;
+    }
+}
+
+/// <summary>Pin button drawn in the bottom-right corner of a history tile.</summary>
+static class PinGlyph
+{
+    const string Outline = "\uE718", Filled = "\uE840";
+    public static Rectangle Area(Control tile) => new(tile.Width - 36, tile.Height - 36, 30, 30);
+
+    public static void Draw(Graphics g, Control tile, bool pinned, bool hover)
+    {
+        var r = Area(tile);
+        if (hover)
+        {
+            using var path = Theme.Round(r, 6);
+            using var fill = new SolidBrush(Theme.Hover);
+            g.FillPath(fill, path);
+        }
+        TextRenderer.DrawText(g, pinned ? Filled : Outline, Theme.Icons, r, pinned ? Theme.Accent : Theme.Muted, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
     }
 }
 
@@ -101,12 +122,25 @@ class ImageTile : Control
         thumb = Thumbnails.Load(shell.History.ImagePath(item), 360);
         ContextMenuStrip = HistoryPage.Menu(shell, item);
         AccessibleName = $"이미지, {item.Origin}, {Theme.Ago(item.Time)}";
-        new ToolTip().SetToolTip(this, "클릭해서 복사");
+        new ToolTip().SetToolTip(this, "클릭해서 복사 · 핀을 눌러 고정");
     }
 
+    bool pinHover;
     protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
-    protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
-    protected override async void OnMouseClick(MouseEventArgs e) { base.OnMouseClick(e); if (e.Button == MouseButtons.Left) await shell.CopyItem(item); }
+    protected override void OnMouseLeave(EventArgs e) { hover = false; pinHover = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        bool over = PinGlyph.Area(this).Contains(e.Location);
+        if (over != pinHover) { pinHover = over; Invalidate(); }
+        base.OnMouseMove(e);
+    }
+    protected override async void OnMouseClick(MouseEventArgs e)
+    {
+        base.OnMouseClick(e);
+        if (e.Button != MouseButtons.Left) return;
+        if (PinGlyph.Area(this).Contains(e.Location)) shell.History.TogglePin(item.Id);
+        else await shell.CopyItem(item);
+    }
 
     protected override void OnPaint(PaintEventArgs e)
     {
@@ -129,9 +163,9 @@ class ImageTile : Control
             g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
             g.DrawImage(thumb, area.X + (area.Width - w) / 2, area.Y + (area.Height - h) / 2, w, h);
         }
-        string caption = (item.Pinned ? "📌 " : "") + item.Origin;
-        TextRenderer.DrawText(g, caption, Theme.Small, new Rectangle(10, Height - 38, Width - 20, 18), Theme.Text, TextFormatFlags.EndEllipsis);
-        TextRenderer.DrawText(g, Theme.Ago(item.Time), Theme.Small, new Rectangle(10, Height - 20, Width - 20, 16), Theme.Muted, TextFormatFlags.EndEllipsis);
+        TextRenderer.DrawText(g, item.Origin, Theme.Small, new Rectangle(10, Height - 38, Width - 50, 18), Theme.Text, TextFormatFlags.EndEllipsis);
+        TextRenderer.DrawText(g, Theme.Ago(item.Time), Theme.Small, new Rectangle(10, Height - 20, Width - 50, 16), Theme.Muted, TextFormatFlags.EndEllipsis);
+        PinGlyph.Draw(g, this, item.Pinned, pinHover);
     }
 
     protected override void Dispose(bool disposing) { if (disposing) { thumb?.Dispose(); ContextMenuStrip?.Dispose(); } base.Dispose(disposing); }
@@ -158,9 +192,22 @@ class TextTile : Control
         AccessibleName = "텍스트: " + preview;
     }
 
+    bool pinHover;
     protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
-    protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
-    protected override async void OnMouseClick(MouseEventArgs e) { base.OnMouseClick(e); if (e.Button == MouseButtons.Left) await shell.CopyItem(item); }
+    protected override void OnMouseLeave(EventArgs e) { hover = false; pinHover = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        bool over = PinGlyph.Area(this).Contains(e.Location);
+        if (over != pinHover) { pinHover = over; Invalidate(); }
+        base.OnMouseMove(e);
+    }
+    protected override async void OnMouseClick(MouseEventArgs e)
+    {
+        base.OnMouseClick(e);
+        if (e.Button != MouseButtons.Left) return;
+        if (PinGlyph.Area(this).Contains(e.Location)) shell.History.TogglePin(item.Id);
+        else await shell.CopyItem(item);
+    }
 
     protected override void OnPaint(PaintEventArgs e)
     {
@@ -175,8 +222,9 @@ class TextTile : Control
             g.FillPath(fill, path);
             g.DrawPath(pen, path);
         }
-        TextRenderer.DrawText(g, preview, Theme.Body, new Rectangle(14, 8, Width - 28, 40), Theme.Text, TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-        TextRenderer.DrawText(g, (item.Pinned ? "📌 " : "") + $"{item.Origin} · {Theme.Ago(item.Time)}", Theme.Small, new Rectangle(14, Height - 24, Width - 28, 18), Theme.Muted, TextFormatFlags.EndEllipsis);
+        TextRenderer.DrawText(g, preview, Theme.Body, new Rectangle(14, 8, Width - 60, 40), Theme.Text, TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        TextRenderer.DrawText(g, $"{item.Origin} · {Theme.Ago(item.Time)}", Theme.Small, new Rectangle(14, Height - 24, Width - 60, 18), Theme.Muted, TextFormatFlags.EndEllipsis);
+        PinGlyph.Draw(g, this, item.Pinned, pinHover);
     }
 
     protected override void Dispose(bool disposing) { if (disposing) ContextMenuStrip?.Dispose(); base.Dispose(disposing); }

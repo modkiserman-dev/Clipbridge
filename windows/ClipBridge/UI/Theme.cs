@@ -4,16 +4,91 @@ namespace ClipBridge;
 
 static class Theme
 {
-    public static readonly Color Background = Color.FromArgb(245, 246, 248);
-    public static readonly Color Surface = Color.White;
-    public static readonly Color Border = Color.FromArgb(226, 229, 234);
-    public static readonly Color Text = Color.FromArgb(24, 28, 36);
-    public static readonly Color Muted = Color.FromArgb(104, 112, 125);
-    public static readonly Color Accent = Color.FromArgb(37, 99, 235);
-    public static readonly Color AccentSoft = Color.FromArgb(232, 240, 254);
-    public static readonly Color Danger = Color.FromArgb(200, 40, 40);
-    public static readonly Color Online = Color.FromArgb(22, 163, 74);
-    public static readonly Color Warning = Color.FromArgb(217, 119, 6);
+    public static bool Dark { get; private set; }
+    public static Color Background { get; private set; }
+    public static Color Surface { get; private set; }
+    public static Color Hover { get; private set; }
+    public static Color Border { get; private set; }
+    public static Color Text { get; private set; }
+    public static Color Muted { get; private set; }
+    public static Color Accent { get; private set; }
+    public static Color AccentHover { get; private set; }
+    public static Color AccentPressed { get; private set; }
+    public static Color AccentSoft { get; private set; }
+    public static Color Danger { get; private set; }
+    public static Color Online { get; private set; }
+    public static Color Warning { get; private set; }
+
+    static Theme() => Use(false);
+
+    /// <summary>Switches the palette. Controls built afterwards use the new colors.</summary>
+    public static void Use(bool dark)
+    {
+        Dark = dark;
+        if (dark)
+        {
+            Background = Color.FromArgb(28, 28, 32);
+            Surface = Color.FromArgb(40, 40, 46);
+            Hover = Color.FromArgb(52, 52, 59);
+            Border = Color.FromArgb(62, 62, 70);
+            Text = Color.FromArgb(236, 236, 240);
+            Muted = Color.FromArgb(160, 164, 173);
+            Accent = Color.FromArgb(91, 141, 239);
+            AccentHover = Color.FromArgb(110, 156, 245);
+            AccentPressed = Color.FromArgb(72, 120, 214);
+            AccentSoft = Color.FromArgb(37, 50, 78);
+            Danger = Color.FromArgb(248, 113, 113);
+            Online = Color.FromArgb(34, 197, 94);
+            Warning = Color.FromArgb(245, 158, 11);
+        }
+        else
+        {
+            Background = Color.FromArgb(245, 246, 248);
+            Surface = Color.White;
+            Hover = Color.FromArgb(243, 244, 246);
+            Border = Color.FromArgb(226, 229, 234);
+            Text = Color.FromArgb(24, 28, 36);
+            Muted = Color.FromArgb(104, 112, 125);
+            Accent = Color.FromArgb(37, 99, 235);
+            AccentHover = Color.FromArgb(29, 78, 216);
+            AccentPressed = Color.FromArgb(30, 64, 175);
+            AccentSoft = Color.FromArgb(232, 240, 254);
+            Danger = Color.FromArgb(200, 40, 40);
+            Online = Color.FromArgb(22, 163, 74);
+            Warning = Color.FromArgb(217, 119, 6);
+        }
+    }
+
+    /// <summary>True when Windows is set to dark mode for apps.</summary>
+    public static bool SystemDark()
+    {
+        try
+        {
+            using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+            return key?.GetValue("AppsUseLightTheme") is int light && light == 0;
+        }
+        catch { return false; }
+    }
+
+    public static bool Resolve(string mode) => mode switch { "dark" => true, "light" => false, _ => SystemDark() };
+
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
+
+    /// <summary>Gives a window a dark or light title bar to match the palette.</summary>
+    public static void TitleBar(Form form)
+    {
+        if (!form.IsHandleCreated) return;
+        int value = Dark ? 1 : 0;
+        try { DwmSetWindowAttribute(form.Handle, 20, ref value, sizeof(int)); } catch { }
+    }
+
+    /// <summary>Colors a dialog and its plain controls with the palette.</summary>
+    public static void Style(Form form)
+    {
+        form.BackColor = Surface;
+        form.ForeColor = Text;
+        form.HandleCreated += (_, _) => TitleBar(form);
+    }
 
     public static readonly string FontName = "Malgun Gothic";
     public static Font Body = new(FontName, 10f);
@@ -79,13 +154,14 @@ class Card : Panel
     {
         DoubleBuffered = true;
         BackColor = Theme.Surface;
-        Padding = new Padding(18);
+        Padding = new Padding(24, 20, 24, 20);
         ResizeRedraw = true;
     }
 
     /// <summary>Keeps the single content panel (and its wrapping labels) as wide as the card.</summary>
     protected override void OnLayout(LayoutEventArgs e)
     {
+        if (Controls.Count > 0) Controls[0].Location = new Point(Padding.Left, Padding.Top);
         if (MinimumSize.Width > 0 && Controls.Count > 0)
         {
             int inner = MinimumSize.Width - Padding.Horizontal;
@@ -133,15 +209,15 @@ class FlatButton : Button
             BackColor = Theme.Accent;
             ForeColor = Color.White;
             FlatAppearance.BorderSize = 0;
-            FlatAppearance.MouseOverBackColor = Color.FromArgb(29, 78, 216);
-            FlatAppearance.MouseDownBackColor = Color.FromArgb(30, 64, 175);
+            FlatAppearance.MouseOverBackColor = Theme.AccentHover;
+            FlatAppearance.MouseDownBackColor = Theme.AccentPressed;
         }
         else
         {
             BackColor = Theme.Surface;
             ForeColor = Theme.Text;
             FlatAppearance.BorderColor = Theme.Border;
-            FlatAppearance.MouseOverBackColor = Color.FromArgb(243, 244, 246);
+            FlatAppearance.MouseOverBackColor = Theme.Hover;
         }
     }
 
@@ -186,7 +262,7 @@ class NavButton : Control
         if (selected || hover)
         {
             using var path = Theme.Round(r, 8);
-            using var fill = new SolidBrush(selected ? Theme.AccentSoft : Color.FromArgb(243, 244, 246));
+            using var fill = new SolidBrush(selected ? Theme.AccentSoft : Theme.Hover);
             g.FillPath(fill, path);
         }
         if (selected)

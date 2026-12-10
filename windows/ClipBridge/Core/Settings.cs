@@ -5,7 +5,10 @@ namespace ClipBridge;
 
 public sealed class AppSettings
 {
-    public bool AutoSendPcClipboard { get; set; }
+    /// <summary>"system", "light" or "dark".</summary>
+    public string ThemeMode { get; set; } = "system";
+    public int HistoryTexts { get; set; } = History.MaxPerKind;
+    public int HistoryImages { get; set; } = History.MaxPerKind;
     public bool SaveHistory { get; set; } = true;
     public bool CloseToTray { get; set; } = true;
     public bool CheckUpdates { get; set; } = true;

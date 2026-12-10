@@ -92,6 +92,12 @@ static class SelfTest
             await syncA.Send("image/png", png.ToArray());
             await Until(() => gotB.Any(x => x.Clip.Mime == "image/png" && x.Clip.Data.SequenceEqual(png.ToArray())), "PNG arrives byte-for-byte");
             Check(await Rejects(() => syncA.Send("image/png", Encoding.UTF8.GetBytes("not a png"))), "Invalid PNG is refused");
+            using var jpeg = new MemoryStream();
+            bitmap.Save(jpeg, ImageFormat.Jpeg);
+            Check(Protocol.JpegSize(jpeg.ToArray()) == (64, 40) && Protocol.ImageMime(jpeg.ToArray()) == "image/jpeg", "JPEG size is read from its header");
+            await syncA.Send("image/jpeg", jpeg.ToArray());
+            await Until(() => gotB.Any(x => x.Clip.Mime == "image/jpeg" && x.Clip.Data.SequenceEqual(jpeg.ToArray())), "JPEG arrives byte-for-byte");
+            Check(await Rejects(() => syncA.Send("image/gif", png.ToArray())), "Other image types are refused");
             Check(await Rejects(() => syncA.Send("text/plain", new byte[Protocol.MaxData + 1])), "Oversized clip is refused");
 
             // Tampered and foreign messages are ignored.
@@ -123,6 +129,12 @@ static class SelfTest
             history.Add(new Clip(Guid.NewGuid().ToString(), "x", "기기", Crypto.Now, "image/png", png.ToArray()));
             history.Add(new Clip(Guid.NewGuid().ToString(), "x", "기기", Crypto.Now, "image/png", png.ToArray()));
             Check(history.Items(HistoryKind.Image).Count == 1 && File.Exists(history.ImagePath(history.Items(HistoryKind.Image)[0])), "Duplicate images are stored once");
+            history.Add(new Clip(Guid.NewGuid().ToString(), "x", "기기", Crypto.Now, "image/jpeg", jpeg.ToArray()));
+            Check(History.ImageMime(history.Items(HistoryKind.Image)[0]) == "image/jpeg", "JPEG history items keep their type");
+            history.Limit = k => k == HistoryKind.Text ? 5 : 50;
+            history.Enforce();
+            Check(history.Items(HistoryKind.Text).Count(i => !i.Pinned) == 5 && history.Items(HistoryKind.Text).Any(i => i.Pinned), "Lowered history limit trims old unpinned items");
+            history.Limit = _ => History.MaxPerKind;
             var reloaded = new History(Path.Combine(dir, "history"));
             Check(reloaded.Items(HistoryKind.Text).Count == history.Items(HistoryKind.Text).Count, "History survives restart");
 

@@ -8,22 +8,61 @@ class SettingsPage : Page
     readonly Label versionLabel;
     readonly TextBox server = new() { Width = 320 };
 
+    readonly FlowLayoutPanel list;
+    readonly Label thisDevice;
+
     public SettingsPage(MainForm shell) : base("설정")
     {
         this.shell = shell;
         var s = shell.Settings;
+
+        var (devices, devicesBody) = NewCard("기기");
+        thisDevice = Caption("", Theme.Body);
+        var rename = new FlatButton("이름 변경");
+        rename.Click += async (_, _) =>
+        {
+            string? name = Prompt.Show(FindForm()!, "이 기기의 이름", "다른 기기에 표시될 이름을 입력하세요.", shell.Sync.State.Name);
+            if (name == null) return;
+            try { await shell.Sync.Rename(name, default); } catch (Exception e) { shell.ShowError("이름을 알리지 못했습니다", e); }
+        };
+        devicesBody.Controls.Add(Row(thisDevice, rename));
+        devicesBody.Controls.Add(Caption("같은 그룹의 기기끼리 클립보드를 주고받습니다. PC 없이 폰과 태블릿끼리도 연결할 수 있습니다.", Theme.Body, Theme.Muted));
+        var add = new FlatButton("기기 추가", primary: true);
+        add.Click += (_, _) => shell.ShowAddDevice();
+        var join = new FlatButton("다른 기기의 코드 입력");
+        join.Click += (_, _) => shell.ShowJoin();
+        devicesBody.Controls.Add(Row(add, join));
+        list = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Margin = new Padding(0, 12, 0, 0), BackColor = Theme.Surface };
+        devicesBody.Controls.Add(list);
+        Column.Controls.Add(devices);
 
         var (general, generalBody) = NewCard("일반");
         generalBody.Controls.Add(Toggle("Windows를 시작할 때 자동 실행", "작업 표시줄 아이콘으로 조용히 시작합니다.", AppSettings.StartWithWindows, v =>
         {
             try { AppSettings.StartWithWindows = v; } catch (Exception e) { shell.ShowError("자동 실행을 설정하지 못했습니다", e); }
         }));
-        generalBody.Controls.Add(Toggle("창을 닫아도 작업 표시줄에서 계속 실행", "끄면 오른쪽 위 X를 눌렀을 때 프로그램이 완전히 종료되어 더 이상 받지 않습니다.", s.CloseToTray, v => { s.CloseToTray = v; s.Save(); }));
+        generalBody.Controls.Add(Toggle("창을 닫아도 작업 표시줄에서 계속 실행", "끄면 오른쪽 위 X를 눌렀을 때 프로그램이 완전히 종료되어 더 이상 주고받지 않습니다.", s.CloseToTray, v => { s.CloseToTray = v; s.Save(); }));
         generalBody.Controls.Add(Toggle("받았을 때 알림 표시", "다른 기기에서 보낸 항목이 도착하면 화면 오른쪽 아래에 알려 줍니다.", s.ShowNotifications, v => { s.ShowNotifications = v; s.Save(); }));
+        var theme = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 200, BackColor = Theme.Background, ForeColor = Theme.Text, FlatStyle = FlatStyle.Flat, Margin = new Padding(0, 2, 0, 0) };
+        var modes = new[] { ("system", "시스템 설정 따르기"), ("light", "밝게"), ("dark", "어둡게") };
+        foreach (var (_, label) in modes) theme.Items.Add(label);
+        theme.SelectedIndex = Math.Max(0, Array.FindIndex(modes, m => m.Item1 == s.ThemeMode));
+        theme.SelectedIndexChanged += (_, _) =>
+        {
+            string value = modes[theme.SelectedIndex].Item1;
+            if (value == s.ThemeMode) return;
+            s.ThemeMode = value;
+            s.Save();
+            BeginInvoke(shell.ApplyTheme); // Rebuilds the window, including this page.
+        };
+        generalBody.Controls.Add(Caption("화면 모드", Theme.Bold));
+        generalBody.Controls.Add(theme);
         Column.Controls.Add(general);
 
-        var (clip, clipBody) = NewCard("클립보드");
-        clipBody.Controls.Add(Toggle("클립보드 기록 저장", $"텍스트와 이미지를 각각 최근 {History.MaxPerKind}개까지 이 PC에 보관합니다.", s.SaveHistory, v => { s.SaveHistory = v; s.Save(); }));
+        var (clip, clipBody) = NewCard("클립보드 기록");
+        clipBody.Controls.Add(Toggle("클립보드 기록 저장", "주고받은 텍스트와 이미지를 이 PC에 보관합니다. 고정한 항목은 개수와 상관없이 남습니다.", s.SaveHistory, v => { s.SaveHistory = v; s.Save(); }));
+        clipBody.Controls.Add(LimitRow("텍스트", s.HistoryTexts, v => { s.HistoryTexts = v; s.Save(); shell.History.Enforce(); }));
+        clipBody.Controls.Add(LimitRow("이미지", s.HistoryImages, v => { s.HistoryImages = v; s.Save(); shell.History.Enforce(); }));
         Column.Controls.Add(clip);
 
         var (update, updateBody) = NewCard("업데이트");
@@ -40,6 +79,8 @@ class SettingsPage : Page
         var (advanced, advancedBody) = NewCard("고급");
         advancedBody.Controls.Add(Caption("중계 서버(ntfy) 주소입니다. 내용은 기기에서 암호화되므로 서버는 내용을 볼 수 없습니다. 바꾸면 이 기기는 그룹에서 빠지고, 다른 기기들도 같은 서버 주소를 입력한 뒤 다시 연결해야 합니다.", Theme.Body, Theme.Muted));
         server.Text = shell.Sync.State.Group.Server;
+        server.BackColor = Theme.Background;
+        server.ForeColor = Theme.Text;
         var apply = new FlatButton("적용");
         apply.Click += async (_, _) =>
         {
@@ -53,26 +94,111 @@ class SettingsPage : Page
         var reset = new FlatButton("기본값");
         reset.Click += (_, _) => server.Text = Group.DefaultServer;
         advancedBody.Controls.Add(Row(server, apply, reset));
-        var folder = new FlatButton("데이터 폴더 열기");
+        var folder = new FlatButton("데이터·로그 폴더 열기");
         folder.Click += (_, _) => Process.Start(new ProcessStartInfo("explorer.exe", $"\"{AppPaths.Root}\"") { UseShellExecute = true });
         advancedBody.Controls.Add(Row(folder));
         Column.Controls.Add(advanced);
 
         var (about, aboutBody) = NewCard("정보");
         aboutBody.Controls.Add(Caption("ClipBridge는 PC, 폰, 태블릿 사이에서 클립보드를 주고받는 오픈소스 앱입니다. 전송 내용은 그룹 키로 종단간 암호화됩니다.", Theme.Body, Theme.Muted));
-        var source = new LinkLabel { Text = "github.com/" + Updater.Repository, AutoSize = true, LinkColor = Theme.Accent };
+        var source = new LinkLabel { Text = "github.com/" + Updater.Repository, AutoSize = true, LinkColor = Theme.Accent, ActiveLinkColor = Theme.Accent };
         source.LinkClicked += (_, _) => MainForm.OpenUrl("https://github.com/" + Updater.Repository);
         aboutBody.Controls.Add(source);
         Column.Controls.Add(about);
+
+        Watch(h => shell.Sync.State.Changed += h, h => shell.Sync.State.Changed -= h, () => shell.OnUi(FillDevices));
+        FillDevices();
+    }
+
+    /// <summary>Slider (0 to 50) with a number box on its right; either one can be used.</summary>
+    static Control LimitRow(string label, int value, Action<int> changed)
+    {
+        var row = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Margin = new Padding(0, 6, 0, 0), BackColor = Theme.Surface };
+        var name = new Label { Text = label, AutoSize = false, Width = 70, Height = 32, TextAlign = ContentAlignment.MiddleLeft, Font = Theme.Body, ForeColor = Theme.Text };
+        var slider = new TrackBar { Minimum = 0, Maximum = History.MaxPerKind, TickFrequency = 10, SmallChange = 1, LargeChange = 5, Width = 280, Value = Math.Clamp(value, 0, History.MaxPerKind), BackColor = Theme.Surface, TickStyle = TickStyle.None, AutoSize = false, Height = 32 };
+        var number = new NumericUpDown { Minimum = 0, Maximum = History.MaxPerKind, Value = slider.Value, Width = 64, BackColor = Theme.Background, ForeColor = Theme.Text, Margin = new Padding(8, 4, 0, 0), TextAlign = HorizontalAlignment.Center };
+        var unit = new Label { Text = "개", AutoSize = true, Font = Theme.Body, ForeColor = Theme.Muted, Margin = new Padding(4, 8, 0, 0) };
+        var save = new System.Windows.Forms.Timer { Interval = 400 };
+        save.Tick += (_, _) => { save.Stop(); changed((int)number.Value); };
+        slider.ValueChanged += (_, _) => { if (number.Value != slider.Value) number.Value = slider.Value; };
+        number.ValueChanged += (_, _) =>
+        {
+            if (slider.Value != (int)number.Value) slider.Value = (int)number.Value;
+            save.Stop();
+            save.Start();
+        };
+        row.Disposed += (_, _) => save.Dispose();
+        row.Controls.AddRange(new Control[] { name, slider, number, unit });
+        return row;
+    }
+
+    void FillDevices()
+    {
+        if (IsDisposed) return;
+        var state = shell.Sync.State;
+        thisDevice.Text = $"이 기기: {state.Name} (Windows)";
+        thisDevice.Margin = new Padding(0, 8, 12, 0);
+        list.SuspendLayout();
+        foreach (Control c in list.Controls.Cast<Control>().ToList()) c.Dispose();
+        list.Controls.Clear();
+        var members = state.Members;
+        if (members.Count == 0) list.Controls.Add(Caption("아직 연결된 기기가 없습니다.", Theme.Body, Theme.Muted));
+        foreach (var (id, member) in members)
+        {
+            var row = new TableLayoutPanel { ColumnCount = 3, RowCount = 1, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Margin = new Padding(0, 4, 0, 4), BackColor = Theme.Surface };
+            row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 40));
+            row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            var icon = new Label { Text = member.Platform == "windows" ? Theme.IconLaptop : Theme.IconPhone, Font = Theme.BigIcons, AutoSize = true, ForeColor = Theme.Accent, Anchor = AnchorStyles.Left };
+            var name = new Label { Text = $"{member.Name}\n{(member.Platform == "windows" ? "Windows" : "Android")} · 마지막 활동 {Theme.Ago(member.LastSeen)}", AutoSize = true, Font = Theme.Body, ForeColor = Theme.Text, Anchor = AnchorStyles.Left, Margin = new Padding(4, 0, 24, 0) };
+            var remove = FlatButton.Danger("삭제");
+            remove.Anchor = AnchorStyles.Left;
+            string target = id;
+            string label = member.Name;
+            remove.Click += async (_, _) =>
+            {
+                if (MessageBox.Show(FindForm(), $"‘{label}’을(를) 그룹에서 삭제할까요?\n남은 기기들은 새 암호 키로 자동 전환되고, 삭제된 기기는 더 이상 내용을 받을 수 없습니다.", "기기 삭제", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK) return;
+                try { await shell.Sync.Remove(target, default); } catch (Exception e) { shell.ShowError("기기를 삭제하지 못했습니다", e); }
+            };
+            row.Controls.Add(icon, 0, 0);
+            row.Controls.Add(name, 1, 0);
+            row.Controls.Add(remove, 2, 0);
+            list.Controls.Add(row);
+        }
+        list.ResumeLayout();
     }
 
     static Control Toggle(string title, string description, bool value, Action<bool> changed)
     {
         var panel = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Margin = new Padding(0, 6, 0, 6), BackColor = Theme.Surface };
-        var box = new CheckBox { Text = title, Checked = value, AutoSize = true, Font = Theme.Bold, Margin = new Padding(0) };
+        var box = new CheckBox { Text = title, Checked = value, AutoSize = true, Font = Theme.Bold, ForeColor = Theme.Text, Margin = new Padding(0) };
         box.CheckedChanged += (_, _) => changed(box.Checked);
         panel.Controls.Add(box);
         panel.Controls.Add(new Label { Text = description, AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, MaximumSize = new Size(640, 0), Margin = new Padding(20, 0, 0, 0) });
         return panel;
+    }
+}
+
+/// <summary>Simple one-line input dialog.</summary>
+static class Prompt
+{
+    public static string? Show(IWin32Window owner, string title, string message, string value)
+    {
+        using var form = new Form { Text = title, FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterParent, MinimizeBox = false, MaximizeBox = false, ShowInTaskbar = false, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Font = Theme.Body, Padding = new Padding(16) };
+        Theme.Style(form);
+        var layout = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, Dock = DockStyle.Fill };
+        var box = new TextBox { Text = value, Width = 320, MaxLength = 40, BackColor = Theme.Background, ForeColor = Theme.Text };
+        var ok = new FlatButton("확인", primary: true) { DialogResult = DialogResult.OK };
+        var cancel = new FlatButton("취소") { DialogResult = DialogResult.Cancel };
+        var buttons = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.RightToLeft, Width = 320, Margin = new Padding(0, 12, 0, 0) };
+        buttons.Controls.Add(cancel);
+        buttons.Controls.Add(ok);
+        layout.Controls.Add(new Label { Text = message, AutoSize = true, MaximumSize = new Size(320, 0), Margin = new Padding(0, 0, 0, 8) });
+        layout.Controls.Add(box);
+        layout.Controls.Add(buttons);
+        form.Controls.Add(layout);
+        form.AcceptButton = ok;
+        form.CancelButton = cancel;
+        return form.ShowDialog(owner) == DialogResult.OK && box.Text.Trim().Length > 0 ? box.Text.Trim() : null;
     }
 }

@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Threading.Channels;
+using Microsoft.Win32;
 
 namespace ClipBridge;
 
@@ -9,30 +11,34 @@ public sealed class MainForm : Form
     [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true)] static extern bool RemoveClipboardFormatListener(IntPtr hwnd);
 
     readonly NotifyIcon tray = new() { Text = "ClipBridge", Visible = true };
-    readonly Panel content = new() { Dock = DockStyle.Fill, BackColor = Theme.Background };
-    readonly Panel banner = new() { Dock = DockStyle.Top, Height = 48, Visible = false, BackColor = Theme.AccentSoft, Padding = new Padding(20, 0, 12, 0) };
-    readonly Label bannerText = new() { AutoSize = false, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, ForeColor = Theme.Text, Font = Theme.Body };
-    readonly FlowLayoutPanel bannerButtons = new() { Dock = DockStyle.Right, AutoSize = true, WrapContents = false, BackColor = Theme.AccentSoft, Padding = new Padding(0, 8, 0, 0) };
-    readonly Label sidebarStatus = new() { Dock = DockStyle.Bottom, Height = 52, Padding = new Padding(22, 0, 8, 0), TextAlign = ContentAlignment.MiddleLeft, Font = Theme.Small, ForeColor = Theme.Muted };
     readonly Dictionary<string, (NavButton Button, Page Page)> pages = new();
     readonly bool startHidden;
-    readonly System.Windows.Forms.Timer clipboardDebounce = new() { Interval = 350 };
+    readonly System.Windows.Forms.Timer clipboardDebounce = new() { Interval = 300 };
+    readonly Channel<Clip> outbox = Channel.CreateUnbounded<Clip>(new UnboundedChannelOptions { SingleReader = true });
+    Panel banner = null!;
+    Label bannerText = null!;
+    FlowLayoutPanel bannerButtons = null!;
+    Label sidebarStatus = null!;
+    string currentPage = "home";
     uint ignoreSequence;
-    bool exiting, sending;
+    int queued;
+    bool exiting, dark;
     ReleaseInfo? available;
-    HomePage? home;
 
     public Sync Sync { get; }
     public History History { get; }
     public AppSettings Settings { get; }
     public HistoryItem? Latest { get; private set; }
     public event Action? LatestChanged;
+    /// <summary>Short text about automatic sending, shown on the home page.</summary>
+    public string SendStatus { get; private set; } = "이 PC에서 복사하면 연결된 기기로 바로 보냅니다.";
+    public event Action? SendStatusChanged;
 
     public MainForm(bool startHidden, bool justUpdated)
     {
         this.startHidden = startHidden;
         Settings = AppSettings.Load();
-        History = new History(AppPaths.History);
+        History = new History(AppPaths.History) { Limit = k => k == HistoryKind.Text ? Settings.HistoryTexts : Settings.HistoryImages };
         DeviceState state;
         try { state = new DeviceState(AppPaths.Identity); }
         catch (Exception e)
@@ -49,11 +55,12 @@ public sealed class MainForm : Form
         Text = "ClipBridge";
         Icon = Theme.AppIcon();
         Font = Theme.Body;
-        BackColor = Theme.Background;
         ClientSize = new Size(1000, 700);
         MinimumSize = new Size(760, 520);
         StartPosition = FormStartPosition.CenterScreen;
 
+        dark = Theme.Resolve(Settings.ThemeMode);
+        Theme.Use(dark);
         BuildLayout();
         BuildTray();
 
@@ -63,28 +70,42 @@ public sealed class MainForm : Form
         {
             if (Latest != null && !History.Items(Latest.Kind).Any(i => i.Id == Latest.Id)) { Latest = null; LatestChanged?.Invoke(); }
         });
-        clipboardDebounce.Tick += async (_, _) => { clipboardDebounce.Stop(); await AutoSend(); };
+        clipboardDebounce.Tick += (_, _) => { clipboardDebounce.Stop(); CaptureClipboard(); };
+        SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
         UpdateStatus();
         AppSettings.RefreshStartupPath();
+        _ = Task.Run(SendLoop);
         if (justUpdated) Shown += (_, _) => Toast("업데이트 완료", $"ClipBridge {Updater.Current}로 업데이트했습니다.");
     }
 
+    /// <summary>Builds (or rebuilds after a theme change) everything inside the window.</summary>
     void BuildLayout()
     {
+        SuspendLayout();
+        foreach (Control c in Controls.Cast<Control>().ToList()) c.Dispose();
+        Controls.Clear();
+        pages.Clear();
+        BackColor = Theme.Background;
+        ForeColor = Theme.Text;
+        Theme.TitleBar(this);
+
+        var content = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Background };
+        banner = new Panel { Dock = DockStyle.Top, Height = 48, Visible = false, BackColor = Theme.AccentSoft, Padding = new Padding(20, 0, 12, 0) };
+        bannerText = new Label { AutoSize = false, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, ForeColor = Theme.Text, Font = Theme.Body };
+        bannerButtons = new FlowLayoutPanel { Dock = DockStyle.Right, AutoSize = true, WrapContents = false, BackColor = Theme.AccentSoft, Padding = new Padding(0, 8, 0, 0) };
+        sidebarStatus = new Label { Dock = DockStyle.Bottom, Height = 52, Padding = new Padding(22, 0, 8, 0), TextAlign = ContentAlignment.MiddleLeft, Font = Theme.Small, ForeColor = Theme.Muted };
+
         var sidebar = new Panel { Dock = DockStyle.Left, Width = 230, BackColor = Theme.Surface };
         sidebar.Paint += (_, e) => { using var pen = new Pen(Theme.Border); e.Graphics.DrawLine(pen, sidebar.Width - 1, 0, sidebar.Width - 1, sidebar.Height); };
         var nav = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Surface, Padding = new Padding(0, 8, 0, 0) };
-        var brand = new Label { Text = "ClipBridge", Dock = DockStyle.Top, Height = 64, Font = new Font(Theme.FontName, 15f, FontStyle.Bold), ForeColor = Theme.Text, Padding = new Padding(20, 0, 0, 0), TextAlign = ContentAlignment.MiddleLeft, Image = new Bitmap(Theme.AppIcon().ToBitmap(), 28, 28), ImageAlign = ContentAlignment.MiddleLeft };
-        brand.Text = "      ClipBridge";
+        var brand = new Label { Text = "      ClipBridge", Dock = DockStyle.Top, Height = 64, Font = new Font(Theme.FontName, 15f, FontStyle.Bold), ForeColor = Theme.Text, Padding = new Padding(20, 0, 0, 0), TextAlign = ContentAlignment.MiddleLeft, Image = new Bitmap(Theme.AppIcon().ToBitmap(), 28, 28), ImageAlign = ContentAlignment.MiddleLeft };
         sidebar.Controls.Add(nav);
         sidebar.Controls.Add(sidebarStatus);
         sidebar.Controls.Add(brand);
 
-        home = new HomePage(this);
         var entries = new (string Key, string Icon, string Label, Page Page)[]
         {
-            ("home", Theme.IconHome, "홈", home),
-            ("devices", Theme.IconDevices, "기기", new DevicesPage(this)),
+            ("home", Theme.IconHome, "홈", new HomePage(this)),
             ("history", Theme.IconHistory, "클립보드 기록", new HistoryPage(this)),
             ("settings", Theme.IconSettings, "설정", new SettingsPage(this)),
         };
@@ -105,7 +126,26 @@ public sealed class MainForm : Form
         Controls.Add(content);
         Controls.Add(banner);
         Controls.Add(sidebar);
-        Navigate("home");
+        ResumeLayout();
+        Navigate(currentPage);
+        UpdateStatus();
+        if (available != null && Settings.SkippedVersion != available.Tag) ShowBanner(available);
+    }
+
+    /// <summary>Re-applies the theme setting (also called when Windows switches between light and dark).</summary>
+    public void ApplyTheme()
+    {
+        bool want = Theme.Resolve(Settings.ThemeMode);
+        if (want == dark) return;
+        dark = want;
+        Theme.Use(dark);
+        Program.ApplyColorMode(dark);
+        BuildLayout();
+    }
+
+    void OnUserPreferenceChanged(object? sender, UserPreferenceChangedEventArgs e)
+    {
+        if (e.Category is UserPreferenceCategory.General or UserPreferenceCategory.Color) OnUi(ApplyTheme);
     }
 
     void BuildTray()
@@ -113,7 +153,6 @@ public sealed class MainForm : Form
         tray.Icon = Theme.TrayIcon();
         var menu = new ContextMenuStrip();
         menu.Items.Add("열기", null, (_, _) => ShowFromTray());
-        menu.Items.Add("현재 클립보드 보내기", null, async (_, _) => await SendClipboard());
         menu.Items.Add("클립보드 기록", null, (_, _) => { ShowFromTray(); Navigate("history"); });
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("종료", null, (_, _) => ExitApp());
@@ -125,6 +164,7 @@ public sealed class MainForm : Form
     public void Navigate(string key)
     {
         if (!pages.ContainsKey(key)) return;
+        currentPage = key;
         foreach (var (k, (button, page)) in pages)
         {
             bool active = k == key;
@@ -158,6 +198,12 @@ public sealed class MainForm : Form
         tray.Text = "ClipBridge · " + (Sync.Status == SyncState.Online ? "연결됨" : Sync.Status == SyncState.Connecting ? "연결 중" : "오프라인");
     }
 
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        Theme.TitleBar(this);
+    }
+
     protected override void SetVisibleCore(bool value)
     {
         // Start in the tray when launched with --minimized (Windows startup).
@@ -171,6 +217,7 @@ public sealed class MainForm : Form
         if (started) return;
         started = true;
         AddClipboardFormatListener(Handle);
+        ignoreSequence = WindowsClipboard.Sequence; // Do not send whatever was copied before the app started.
         Sync.Start();
         if (Settings.CheckUpdates) _ = CheckForUpdates(manual: false);
     }
@@ -214,6 +261,8 @@ public sealed class MainForm : Form
 
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
+        SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
+        outbox.Writer.TryComplete();
         if (IsHandleCreated) RemoveClipboardFormatListener(Handle);
         tray.Visible = false;
         tray.Dispose();
@@ -224,7 +273,7 @@ public sealed class MainForm : Form
 
     protected override void WndProc(ref System.Windows.Forms.Message m)
     {
-        if (m.Msg == WM_CLIPBOARDUPDATE && Settings.AutoSendPcClipboard && WindowsClipboard.Sequence != ignoreSequence)
+        if (m.Msg == WM_CLIPBOARDUPDATE && WindowsClipboard.Sequence != ignoreSequence)
         {
             clipboardDebounce.Stop();
             clipboardDebounce.Start();
@@ -248,7 +297,6 @@ public sealed class MainForm : Form
     public void ShowAddDevice()
     {
         ShowFromTray();
-        Navigate("devices");
         using var dialog = new AddDeviceDialog(this);
         dialog.ShowDialog(this);
     }
@@ -259,8 +307,6 @@ public sealed class MainForm : Form
         using var dialog = new JoinDialog(this);
         dialog.ShowDialog(this);
     }
-
-    public void SyncAutoSendToggle() => home?.SetAutoSend(Settings.AutoSendPcClipboard);
 
     void Remember(Clip clip, string origin)
     {
@@ -281,7 +327,7 @@ public sealed class MainForm : Form
                 {
                     await WindowsClipboard.Write(clip.Mime, clip.Data);
                     ignoreSequence = WindowsClipboard.Sequence;
-                    Toast($"{clip.FromName}에서 받음", clip.Mime == "image/png" ? "이미지가 클립보드에 복사되었습니다. Ctrl+V로 붙여넣으세요." : Preview(clip.AsText()));
+                    Toast($"{clip.FromName}에서 받음", Protocol.IsImage(clip.Mime) ? "이미지가 클립보드에 복사되었습니다. Ctrl+V로 붙여넣으세요." : Preview(clip.AsText()));
                 }
                 done.TrySetResult();
             }
@@ -296,40 +342,60 @@ public sealed class MainForm : Form
         return text.Length > 120 ? text[..120] + "…" : text;
     }
 
-    async Task AutoSend()
+    void SetSendStatus(string text)
     {
-        if (!Settings.AutoSendPcClipboard || WindowsClipboard.Sequence == ignoreSequence) return;
-        await SendClipboard(quiet: true);
+        SendStatus = text;
+        SendStatusChanged?.Invoke();
     }
 
-    public async Task SendClipboard(bool quiet = false)
+    /// <summary>Reads what was just copied, keeps it in the history right away and queues it for sending.</summary>
+    void CaptureClipboard()
     {
-        if (sending) return;
-        sending = true;
-        try
+        uint sequence = WindowsClipboard.Sequence;
+        if (sequence == ignoreSequence) return;
+        ignoreSequence = sequence;
+        (string Mime, byte[] Data)? content;
+        try { content = WindowsClipboard.Read(); }
+        catch (Exception e) { AppPaths.WriteLog("클립보드 읽기 실패: " + e.Message); return; }
+        if (content == null) return;
+        try { Protocol.ValidateContent(content.Value.Mime, content.Value.Data); }
+        catch (Exception e) { SetSendStatus("보내지 않음: " + e.Message); return; }
+        var clip = new Clip(Guid.NewGuid().ToString(), Sync.State.DeviceId, Sync.State.Name, Crypto.Now, content.Value.Mime, content.Value.Data);
+        Remember(clip, "이 PC");
+        Enqueue(clip);
+    }
+
+    void Enqueue(Clip clip)
+    {
+        if (Sync.State.Members.Count == 0) { SetSendStatus("연결된 기기가 없어 기록에만 저장했습니다."); return; }
+        Interlocked.Increment(ref queued);
+        outbox.Writer.TryWrite(clip);
+    }
+
+    /// <summary>Sends queued clips one after another, so nothing copied during a slow upload is lost.</summary>
+    async Task SendLoop()
+    {
+        await foreach (var clip in outbox.Reader.ReadAllAsync())
         {
-            ignoreSequence = WindowsClipboard.Sequence;
-            var content = WindowsClipboard.Read();
-            if (content == null) { if (!quiet) home?.SetSendResult("클립보드에 텍스트나 이미지가 없습니다."); return; }
-            if (Sync.State.Members.Count == 0 && !quiet) home?.SetSendResult("연결된 기기가 없어 보낼 곳이 없습니다. 먼저 기기를 추가해 주세요.");
-            home?.SetSendResult("보내는 중…");
-            var clip = await Sync.Send(content.Value.Mime, content.Value.Data);
-            Remember(clip, "이 PC");
-            home?.SetSendResult($"{DateTime.Now:HH:mm:ss} 보냈습니다 ({(clip.Mime == "image/png" ? "이미지" : "텍스트")}).");
+            int waiting = Volatile.Read(ref queued) - 1;
+            string kind = Protocol.IsImage(clip.Mime) ? "이미지" : "텍스트";
+            OnUi(() => SetSendStatus($"{kind} 보내는 중…" + (waiting > 0 ? $" (대기 {waiting}개)" : "")));
+            Exception? error = null;
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                try { await Sync.Send(clip.Mime, clip.Data, default, clip.Id); error = null; break; }
+                catch (Exception e) { error = e; AppPaths.WriteLog("보내기 실패: " + e.Message); await Task.Delay(TimeSpan.FromSeconds(2 + attempt * 3)); }
+            }
+            Interlocked.Decrement(ref queued);
+            OnUi(() => SetSendStatus(error == null ? $"{DateTime.Now:HH:mm:ss} {kind}을(를) 보냈습니다." : "보내지 못했습니다: " + error.Message));
         }
-        catch (Exception e)
-        {
-            home?.SetSendResult("보내지 못했습니다: " + e.Message);
-            if (quiet) AppPaths.WriteLog("자동 보내기 실패: " + e.Message);
-        }
-        finally { sending = false; }
     }
 
     public async Task CopyItem(HistoryItem item)
     {
         try
         {
-            if (item.Kind == HistoryKind.Image) await WindowsClipboard.Write("image/png", await File.ReadAllBytesAsync(History.ImagePath(item)));
+            if (item.Kind == HistoryKind.Image) await WindowsClipboard.Write(History.ImageMime(item), await File.ReadAllBytesAsync(History.ImagePath(item)));
             else await WindowsClipboard.Write("text/plain", System.Text.Encoding.UTF8.GetBytes(item.Text ?? ""));
             ignoreSequence = WindowsClipboard.Sequence;
             Toast("복사했습니다", "Ctrl+V로 붙여넣으세요.");
@@ -342,8 +408,9 @@ public sealed class MainForm : Form
         try
         {
             byte[] data = item.Kind == HistoryKind.Image ? await File.ReadAllBytesAsync(History.ImagePath(item)) : System.Text.Encoding.UTF8.GetBytes(item.Text ?? "");
-            await Sync.Send(item.Kind == HistoryKind.Image ? "image/png" : "text/plain", data);
-            Toast("보냈습니다", "연결된 기기로 보냈습니다.");
+            string mime = item.Kind == HistoryKind.Image ? History.ImageMime(item) : "text/plain";
+            if (Sync.State.Members.Count == 0) { ShowError("보내지 못했습니다", new InvalidOperationException("연결된 기기가 없습니다.")); return; }
+            Enqueue(new Clip(Guid.NewGuid().ToString(), Sync.State.DeviceId, Sync.State.Name, Crypto.Now, mime, data));
         }
         catch (Exception e) { ShowError("보내지 못했습니다", e); }
     }
