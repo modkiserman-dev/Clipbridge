@@ -4,7 +4,8 @@ using System.Text.Json;
 
 namespace ClipBridge;
 
-public sealed record Member(string Name, string Platform, string? Pub, long LastSeen);
+/// <param name="Away">The device said goodbye when it closed; cleared by its next message.</param>
+public sealed record Member(string Name, string Platform, string? Pub, long LastSeen, bool Away = false);
 
 public sealed record StateData(int Version, string DeviceId, string? Name, string Key, Group Group, Dictionary<string, Member> Members, string? Cursor);
 
@@ -93,6 +94,14 @@ public sealed class DeviceState : IDisposable
             return d with { Members = members };
         });
     }
+
+    /// <summary>Marks a device as closed, so it shows as offline at once.</summary>
+    public void MarkAway(string id) => Update(d =>
+    {
+        if (!d.Members.TryGetValue(id, out var old) || old.Away) return d;
+        var members = new Dictionary<string, Member>(d.Members) { [id] = old with { Away = true, LastSeen = Crypto.Now } };
+        return d with { Members = members };
+    });
 
     public void RemoveMember(string id) => Update(d =>
     {

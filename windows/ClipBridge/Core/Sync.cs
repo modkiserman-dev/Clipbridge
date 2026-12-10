@@ -102,7 +102,7 @@ public sealed class Sync : IAsyncDisposable
     }
 
     /// <summary>True when the device was heard from recently and this device is connected.</summary>
-    public bool IsOnline(Member member) => Status == SyncState.Online && Crypto.Now - member.LastSeen < (long)OnlineWindow.TotalMilliseconds;
+    public bool IsOnline(Member member) => Status == SyncState.Online && !member.Away && Crypto.Now - member.LastSeen < (long)OnlineWindow.TotalMilliseconds;
 
     static string Short(Exception e) => e is HttpRequestException ? "인터넷 연결 확인" : e.Message;
 
@@ -140,6 +140,9 @@ public sealed class Sync : IAsyncDisposable
                         Interlocked.Exchange(ref lastAnswer, Crypto.Now);
                         await SendHello(cancellation);
                     }
+                    break;
+                case "bye":
+                    State.MarkAway(m.From);
                     break;
                 case "leave":
                     State.RemoveMember(m.From);
@@ -283,8 +286,20 @@ public sealed class Sync : IAsyncDisposable
         await SendHello(cancellation);
     }
 
+    /// <summary>Tells the other devices that this one is closing, so they show it as offline at once.</summary>
+    public async Task SayBye(TimeSpan timeout)
+    {
+        if (Status != SyncState.Online || !State.Members.Any()) return;
+        var g = State.Group;
+        var m = new Message { Type = "bye", From = State.DeviceId, Name = State.Name, Time = Crypto.Now };
+        using var cts = new CancellationTokenSource(timeout);
+        try { await relay.Publish(g.Server, g.Topic, Protocol.Encode(m, g.EncKey, Protocol.MsgAad), null, cts.Token); }
+        catch (Exception e) { AppPaths.WriteLog("종료 알림 실패: " + e.Message); }
+    }
+
     public async ValueTask DisposeAsync()
     {
+        await SayBye(TimeSpan.FromSeconds(2));
         lifetime.Cancel();
         if (loop != null) try { await loop.WaitAsync(TimeSpan.FromSeconds(3)); } catch { }
         lifetime.Dispose();

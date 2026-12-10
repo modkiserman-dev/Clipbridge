@@ -158,7 +158,8 @@ object Protocol {
     }
 }
 
-data class Member(val name: String, val platform: String, val pub: String?, val lastSeen: Long)
+/** [away]: the device said goodbye when it closed; cleared by its next message. */
+data class Member(val name: String, val platform: String, val pub: String?, val lastSeen: Long, val away: Boolean = false)
 
 /** Clip content after decryption. */
 class Clip(val id: String, val from: String, val fromName: String, val time: Long, val mime: String, val data: ByteArray) {

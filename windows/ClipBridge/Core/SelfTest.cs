@@ -98,6 +98,14 @@ static class SelfTest
             await syncA.Send("image/jpeg", jpeg.ToArray());
             await Until(() => gotB.Any(x => x.Clip.Mime == "image/jpeg" && x.Clip.Data.SequenceEqual(jpeg.ToArray())), "JPEG arrives byte-for-byte");
             Check(await Rejects(() => syncA.Send("image/gif", png.ToArray())), "Other image types are refused");
+
+            // Closing an app tells the others right away.
+            await Until(() => syncA.Status == SyncState.Online && syncB.Status == SyncState.Online, "Devices are online");
+            Check(syncA.IsOnline(a.Members.First(m => m.Key == b.DeviceId).Value), "Other device shows as online");
+            await syncB.SayBye(TimeSpan.FromSeconds(5));
+            await Until(() => !syncA.IsOnline(a.Members.First(m => m.Key == b.DeviceId).Value), "Closed device shows as offline at once");
+            await syncB.Send("text/plain", Encoding.UTF8.GetBytes("다시 켜짐"));
+            await Until(() => syncA.IsOnline(a.Members.First(m => m.Key == b.DeviceId).Value), "Device shows as online again after its next message");
             Check(await Rejects(() => syncA.Send("text/plain", new byte[Protocol.MaxData + 1])), "Oversized clip is refused");
 
             // Tampered and foreign messages are ignored.

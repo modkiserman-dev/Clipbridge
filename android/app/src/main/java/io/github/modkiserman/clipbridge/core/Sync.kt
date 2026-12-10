@@ -51,7 +51,19 @@ class Sync(private val relay: Relay, val state: DeviceState, private val platfor
         loop = scope.launch { run() }
     }
 
+    /** Tells the other devices that this one is stopping, so they show it as offline at once. */
+    suspend fun sayBye(timeoutMs: Long = 3_000) {
+        if (_status.value.status != SyncStatus.Online || state.memberList.isEmpty()) return
+        val g = state.currentGroup
+        try {
+            withTimeoutOrNull(timeoutMs) {
+                relay.publish(g.server, g.topic, Protocol.encode(Message("bye", from = state.deviceId, name = state.displayName, time = Crypto.now()), g.encKey, Protocol.MSG_AAD), null)
+            }
+        } catch (e: Exception) { log("종료 알림 실패: ${e.message}") }
+    }
+
     suspend fun stop() {
+        sayBye()
         round?.cancel()
         loop?.cancelAndJoin()
         loop = null
@@ -128,6 +140,7 @@ class Sync(private val relay: Relay, val state: DeviceState, private val platfor
                         sendHello()
                     }
                 }
+                "bye" -> state.markAway(from)
                 "leave" -> state.removeMember(from)
                 "clip" -> {
                     state.seeMember(from, m.name ?: "", null, null)
@@ -177,7 +190,7 @@ class Sync(private val relay: Relay, val state: DeviceState, private val platfor
     }
 
     /** True when the device was heard from recently and this device is connected. */
-    fun isOnline(member: Member) = _status.value.status == SyncStatus.Online && Crypto.now() - member.lastSeen < ONLINE_MS
+    fun isOnline(member: Member) = _status.value.status == SyncStatus.Online && !member.away && Crypto.now() - member.lastSeen < ONLINE_MS
 
     private suspend fun sendHello(ask: Boolean = false) {
         val g = state.currentGroup

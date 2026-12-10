@@ -75,6 +75,14 @@ class ProtocolTest {
             syncB.send("text/plain", long.toByteArray())
             until("blob arrives") { synchronized(gotC) { gotC.any { it.text() == long } } }
 
+            fun bOnA() = syncA.isOnline(a.memberList.first { it.first == b.deviceId }.second)
+            until("both online") { syncA.status.value.status == SyncStatus.Online && syncB.status.value.status == SyncStatus.Online }
+            until("B shows online") { bOnA() }
+            syncB.sayBye()
+            until("closed device shows offline at once") { !bOnA() }
+            syncB.send("text/plain", "다시".toByteArray())
+            until("online again after next message") { bOnA() }
+
             val old = a.currentGroup
             syncA.remove(c.deviceId)
             until("rotation followed") { b.currentGroup == a.currentGroup && b.currentGroup != old }

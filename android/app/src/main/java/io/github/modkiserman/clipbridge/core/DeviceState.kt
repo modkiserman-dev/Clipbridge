@@ -37,7 +37,7 @@ class DeviceState(private val store: SecureStore, private val defaultName: Strin
             val m = saved.optJSONObject("members") ?: JSONObject()
             members = m.keys().asSequence().associateWith { id ->
                 val o = m.getJSONObject(id)
-                Member(o.getString("name"), o.optString("platform"), o.optString("pub").takeIf { it.isNotEmpty() }, o.optLong("lastSeen"))
+                Member(o.getString("name"), o.optString("platform"), o.optString("pub").takeIf { it.isNotEmpty() }, o.optLong("lastSeen"), o.optBoolean("away"))
             }
         } else {
             deviceId = Crypto.b64(Crypto.random(16))
@@ -52,7 +52,7 @@ class DeviceState(private val store: SecureStore, private val defaultName: Strin
 
     private fun save() {
         val m = JSONObject()
-        members.forEach { (id, v) -> m.put(id, JSONObject().put("name", v.name).put("platform", v.platform).put("pub", v.pub ?: "").put("lastSeen", v.lastSeen)) }
+        members.forEach { (id, v) -> m.put(id, JSONObject().put("name", v.name).put("platform", v.platform).put("pub", v.pub ?: "").put("lastSeen", v.lastSeen).put("away", v.away)) }
         store.save(
             JSONObject()
                 .put("version", 1).put("deviceId", deviceId).put("name", name ?: "")
@@ -95,6 +95,12 @@ class DeviceState(private val store: SecureStore, private val defaultName: Strin
             val old = members[id]
             members = members + (id to Member(Crypto.cleanName(memberName, "기기"), platform ?: old?.platform ?: "", pub ?: old?.pub, Crypto.now()))
         }
+    }
+
+    /** Marks a device as closed, so it shows as offline at once. */
+    fun markAway(id: String) = update {
+        val old = members[id]
+        if (old != null && !old.away) members = members + (id to old.copy(away = true, lastSeen = Crypto.now()))
     }
 
     fun removeMember(id: String) = update { members = members - id }
