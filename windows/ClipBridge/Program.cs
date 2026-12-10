@@ -26,6 +26,9 @@ static class Program
             activate.Set(); // Bring the running window to the front instead of starting twice.
             return 0;
         }
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => AppPaths.WriteLog("예기치 못한 오류: " + e.ExceptionObject);
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        Application.ThreadException += (_, e) => AppPaths.WriteLog("화면 오류: " + e.Exception);
         try
         {
             Updater.CleanupOld();
@@ -43,6 +46,12 @@ static class Program
             listener.Start();
             Application.Run(form);
             return 0;
+        }
+        catch (Exception e)
+        {
+            AppPaths.WriteLog("시작 실패: " + e);
+            MessageBox.Show("ClipBridge를 시작하지 못했습니다.\n\n" + e.Message + "\n\n자세한 내용: " + AppPaths.Log, "ClipBridge", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return 1;
         }
         finally { mutex.ReleaseMutex(); }
     }
