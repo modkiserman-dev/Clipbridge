@@ -1,0 +1,59 @@
+using System.Text.Json;
+using Microsoft.Win32;
+
+namespace ClipBridge;
+
+public sealed class AppSettings
+{
+    public bool AutoSendPcClipboard { get; set; }
+    public bool SaveHistory { get; set; } = true;
+    public bool CloseToTray { get; set; } = true;
+    public bool CheckUpdates { get; set; } = true;
+    public bool ShowNotifications { get; set; } = true;
+    public bool TrayHintShown { get; set; }
+    public string? SkippedVersion { get; set; }
+
+    static readonly JsonSerializerOptions Options = new() { WriteIndented = true };
+
+    public static AppSettings Load()
+    {
+        try { if (File.Exists(AppPaths.Settings)) return JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(AppPaths.Settings)) ?? new(); }
+        catch { }
+        return new();
+    }
+
+    public void Save()
+    {
+        try
+        {
+            Directory.CreateDirectory(AppPaths.Root);
+            string temp = AppPaths.Settings + ".tmp";
+            File.WriteAllText(temp, JsonSerializer.Serialize(this, Options));
+            File.Move(temp, AppPaths.Settings, true);
+        }
+        catch (Exception e) { AppPaths.WriteLog("설정 저장 실패: " + e.Message); }
+    }
+
+    const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+
+    public static bool StartWithWindows
+    {
+        get
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(RunKey);
+            return key?.GetValue("ClipBridge") is string;
+        }
+        set
+        {
+            using var key = Registry.CurrentUser.CreateSubKey(RunKey);
+            if (value) key.SetValue("ClipBridge", $"\"{Environment.ProcessPath}\" --minimized");
+            else key.DeleteValue("ClipBridge", false);
+        }
+    }
+
+    /// <summary>Keeps the startup entry pointing at the current exe after the user moves it.</summary>
+    public static void RefreshStartupPath()
+    {
+        try { if (StartWithWindows) StartWithWindows = true; } catch { }
+    }
+}

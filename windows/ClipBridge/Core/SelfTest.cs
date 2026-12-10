@@ -1,0 +1,140 @@
+using System.Drawing.Imaging;
+using System.Text;
+
+namespace ClipBridge;
+
+/// <summary>Headless checks run in CI: `ClipBridge.exe --self-test results.txt`. Uses an in-memory relay and temp folders.</summary>
+static class SelfTest
+{
+    public static async Task<int> Run(string output)
+    {
+        var log = new List<string>();
+        void Check(bool value, string name) { if (!value) throw new Exception("FAIL " + name); log.Add("PASS " + name); }
+        async Task<bool> Rejects(Func<Task> action) { try { await action(); return false; } catch { return true; } }
+        string dir = Path.Combine(Path.GetTempPath(), "clipbridge-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        AppPaths.Root = Path.Combine(dir, "app");
+        try
+        {
+            // Cross-language vectors, identical in android/app/src/test.
+            byte[] root = Enumerable.Range(0, 32).Select(i => (byte)i).ToArray();
+            var g = new Group(1, Group.DefaultServer, Crypto.B64(root));
+            Check(g.Topic == "cb1-20ctEHSpI4IXDjRd_2uS6aZ69ynA7ylB", "Vector: group topic");
+            Check(Crypto.B64(g.EncKey) == "D-gUI4Qg5-43A8hDU5LEk-VyDAcbqXaC9HGGfIl7Npg", "Vector: group encryption key");
+            var (pairTopic, pairKey) = PairCode.Derive("K7M2");
+            Check(pairTopic == "cb1p-QKyDePaWTi1GsN4BZKhsxUoJ" && Crypto.B64(pairKey) == "Vhng2lEn-N9ME3PQhtgeVTNUKjffELrmMrunsTYoF3o", "Vector: pairing code derivation");
+            Check(PairCode.Sas(Enumerable.Repeat((byte)0x11, 32).ToArray()) == "8518", "Vector: confirmation number");
+            var hello = Protocol.Decode("AQABAgMEBQYHCAkKC1KykVxDWF20xnfg_rPK3lT9jLoXPv7obOJgvwDNAymuw4BMquxulWoU1i4", g.EncKey, Protocol.MsgAad);
+            Check(hello.Type == "hello" && hello.From == "x", "Vector: decrypt message sealed by another implementation");
+            Check(PairCode.Normalize("k7m2") == "K7M2" && PairCode.Normalize("O1L-A") == "011A" && PairCode.Normalize("K7M") == null && PairCode.Normalize("K7MU") == null, "Code normalization");
+
+            // Persistence.
+            string pathA = Path.Combine(dir, "a.dat");
+            string idA;
+            using (var first = new DeviceState(pathA)) { idA = first.DeviceId; first.SetName("테스트 PC"); }
+            using var a = new DeviceState(pathA);
+            Check(a.DeviceId == idA && a.Name == "테스트 PC", "Device identity survives reload");
+            Check(!Encoding.UTF8.GetString(File.ReadAllBytes(pathA)).Contains(a.Group.Root), "State file is DPAPI protected");
+            using var b = new DeviceState(Path.Combine(dir, "b.dat"));
+            using var c = new DeviceState(Path.Combine(dir, "c.dat"));
+            Check(a.Group.Root != b.Group.Root, "Each device starts in its own group");
+
+            var relay = new MemoryRelay();
+            await using var syncA = new Sync(relay, a);
+            await using var syncB = new Sync(relay, b, "android");
+            await using var syncC = new Sync(relay, c, "android");
+            var gotB = new List<(Clip Clip, bool Live)>();
+            var gotC = new List<(Clip Clip, bool Live)>();
+            syncB.Received += (clip, live) => { lock (gotB) gotB.Add((clip, live)); return Task.CompletedTask; };
+            syncC.Received += (clip, live) => { lock (gotC) gotC.Add((clip, live)); return Task.CompletedTask; };
+            syncA.Start(); syncB.Start(); syncC.Start();
+
+            async Task Until(Func<bool> condition, string name)
+            {
+                for (int i = 0; i < 300 && !condition(); i++) await Task.Delay(20);
+                Check(condition(), name);
+            }
+
+            // Pairing B and C into A's group.
+            await using (var invite = syncA.Invite())
+            {
+                string? sasA = null, sasB = null;
+                invite.Requested += r => { sasA = r.Sas; _ = invite.Approve(r, default); };
+                invite.Start();
+                await syncB.Join(Group.DefaultServer, PairCode.Display(invite.Code).ToLowerInvariant(), s => sasB = s, default);
+                Check(b.Group == a.Group, "Joining device receives the group after approval");
+                Check(sasA != null && sasA == sasB, "Both devices show the same confirmation number");
+                await syncC.Join(Group.DefaultServer, invite.Code, _ => { }, default);
+                Check(c.Group == a.Group, "Second device joins the same group");
+            }
+            await using (var invite = syncA.Invite())
+            {
+                invite.Requested += r => { _ = invite.Reject(r, default); };
+                invite.Start();
+                using var other = new DeviceState(Path.Combine(dir, "d.dat"));
+                await using var syncD = new Sync(relay, other);
+                Check(await Rejects(() => syncD.Join(Group.DefaultServer, invite.Code, _ => { }, default)) && other.Group != a.Group, "Declined request does not join");
+                Check(await Rejects(() => syncD.Join(Group.DefaultServer, "ZZZZ", _ => { }, new CancellationTokenSource(1500).Token)), "Wrong code does not join");
+            }
+            await Until(() => a.Members.Count == 2 && b.Members.Any(m => m.Key == a.DeviceId), "Devices learn each other's names");
+
+            // Text and image delivery.
+            await syncA.Send("text/plain", Encoding.UTF8.GetBytes("안녕하세요 ClipBridge"));
+            await Until(() => gotB.Any(x => x.Clip.AsText() == "안녕하세요 ClipBridge") && gotC.Count == 1, "Text reaches every other device");
+            Check(gotB[^1].Live && gotB[^1].Clip.FromName == "테스트 PC", "Fresh clip is marked live with sender name");
+            string longText = string.Concat(Enumerable.Repeat("긴 텍스트 ", 2000));
+            await syncB.Send("text/plain", Encoding.UTF8.GetBytes(longText));
+            await Until(() => gotC.Any(x => x.Clip.AsText() == longText), "Long text travels as encrypted attachment");
+            using var bitmap = new Bitmap(64, 40);
+            using (var graphics = Graphics.FromImage(bitmap)) graphics.Clear(Color.SteelBlue);
+            using var png = new MemoryStream();
+            bitmap.Save(png, ImageFormat.Png);
+            await syncA.Send("image/png", png.ToArray());
+            await Until(() => gotB.Any(x => x.Clip.Mime == "image/png" && x.Clip.Data.SequenceEqual(png.ToArray())), "PNG arrives byte-for-byte");
+            Check(await Rejects(() => syncA.Send("image/png", Encoding.UTF8.GetBytes("not a png"))), "Invalid PNG is refused");
+            Check(await Rejects(() => syncA.Send("text/plain", new byte[Protocol.MaxData + 1])), "Oversized clip is refused");
+
+            // Tampered and foreign messages are ignored.
+            int before = gotB.Count;
+            await relay.Publish(a.Group.Server, a.Group.Topic, "AQ" + new string('A', 60), null, default);
+            await relay.Publish(a.Group.Server, a.Group.Topic, Protocol.Encode(new Message { Type = "clip", From = "x" }, Crypto.Random(32), Protocol.MsgAad), null, default);
+            await Task.Delay(200);
+            Check(gotB.Count == before, "Tampered or foreign messages are ignored");
+
+            // Removing C rotates the key; C no longer receives.
+            var oldGroup = a.Group;
+            await syncA.Remove(c.DeviceId, default);
+            await Until(() => b.Group == a.Group && b.Group != oldGroup, "Remaining device follows key rotation");
+            Check(c.Group == oldGroup, "Removed device keeps only the old key");
+            int cCount = gotC.Count;
+            await syncA.Send("text/plain", Encoding.UTF8.GetBytes("after rotation"));
+            await Until(() => gotB.Any(x => x.Clip.AsText() == "after rotation"), "Delivery continues after rotation");
+            await Task.Delay(200);
+            Check(gotC.Count == cCount, "Removed device cannot read new clips");
+
+            // History.
+            var history = new History(Path.Combine(dir, "history"));
+            for (int i = 0; i < 60; i++) history.Add(new Clip(Guid.NewGuid().ToString(), "x", "기기", Crypto.Now, "text/plain", Encoding.UTF8.GetBytes("item " + i)));
+            Check(history.Items(HistoryKind.Text).Count == History.MaxPerKind && history.Items(HistoryKind.Text)[0].Text == "item 59", "History keeps the latest 50 texts");
+            var pinned = history.Items(HistoryKind.Text)[^1];
+            history.TogglePin(pinned.Id);
+            history.Add(new Clip(Guid.NewGuid().ToString(), "x", "기기", Crypto.Now, "text/plain", Encoding.UTF8.GetBytes("newest")));
+            Check(history.Items(HistoryKind.Text).Any(i => i.Id == pinned.Id), "Pinned items are kept");
+            history.Add(new Clip(Guid.NewGuid().ToString(), "x", "기기", Crypto.Now, "image/png", png.ToArray()));
+            history.Add(new Clip(Guid.NewGuid().ToString(), "x", "기기", Crypto.Now, "image/png", png.ToArray()));
+            Check(history.Items(HistoryKind.Image).Count == 1 && File.Exists(history.ImagePath(history.Items(HistoryKind.Image)[0])), "Duplicate images are stored once");
+            var reloaded = new History(Path.Combine(dir, "history"));
+            Check(reloaded.Items(HistoryKind.Text).Count == history.Items(HistoryKind.Text).Count, "History survives restart");
+
+            Check(Updater.TryParseTag("v1.2.3", out var v) && v == new Version(1, 2, 3) && !Updater.TryParseTag("v1.3.0-beta", out _), "Release tag parsing");
+            log.Add("All checks passed.");
+            return 0;
+        }
+        catch (Exception e) { log.Add(e.ToString()); return 1; }
+        finally
+        {
+            try { File.WriteAllLines(output, log); } catch { }
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+}

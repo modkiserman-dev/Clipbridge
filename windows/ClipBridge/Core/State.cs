@@ -1,0 +1,105 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+
+namespace ClipBridge;
+
+public sealed record Member(string Name, string Platform, string? Pub, long LastSeen);
+
+public sealed record StateData(int Version, string DeviceId, string? Name, string Key, Group Group, Dictionary<string, Member> Members, string? Cursor);
+
+/// <summary>This device's identity, its group secret and the known members. Stored with DPAPI for the current Windows user.</summary>
+public sealed class DeviceState : IDisposable
+{
+    static readonly byte[] Entropy = Encoding.UTF8.GetBytes("ClipBridge state v1");
+    readonly object sync = new();
+    readonly string path;
+    StateData data;
+    readonly ECDiffieHellman key;
+    public event Action? Changed;
+
+    public DeviceState(string path)
+    {
+        this.path = path;
+        if (File.Exists(path))
+        {
+            byte[] plain = ProtectedData.Unprotect(File.ReadAllBytes(path), Entropy, DataProtectionScope.CurrentUser);
+            try { data = JsonSerializer.Deserialize<StateData>(plain, Protocol.Json) ?? throw new InvalidDataException(); }
+            finally { CryptographicOperations.ZeroMemory(plain); }
+            if (data.Version != 1 || Crypto.FromB64(data.DeviceId).Length != 16) throw new InvalidDataException("저장된 기기 정보가 손상되었습니다.");
+            data.Group.Validate();
+            data = data with { Members = data.Members ?? new() };
+            key = ECDiffieHellman.Create();
+            key.ImportPkcs8PrivateKey(Crypto.FromB64(data.Key), out _);
+        }
+        else
+        {
+            key = Crypto.NewKey();
+            data = new StateData(1, Crypto.B64(Crypto.Random(16)), null, Crypto.B64(key.ExportPkcs8PrivateKey()), Group.Create(), new(), null);
+            Save();
+        }
+    }
+
+    public string DeviceId => data.DeviceId;
+    public string Name { get { lock (sync) return data.Name ?? Crypto.CleanName(Environment.MachineName, "Windows PC"); } }
+    public string Public => Crypto.Public(key);
+    public Group Group { get { lock (sync) return data.Group; } }
+    public string? Cursor { get { lock (sync) return data.Cursor; } }
+    public ECDiffieHellman Key => key;
+
+    public IReadOnlyList<KeyValuePair<string, Member>> Members
+    {
+        get { lock (sync) return data.Members.Where(m => m.Key != data.DeviceId).OrderByDescending(m => m.Value.LastSeen).ToList(); }
+    }
+
+    void Save()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+        byte[] plain = JsonSerializer.SerializeToUtf8Bytes(data, Protocol.Json);
+        try
+        {
+            byte[] sealedData = ProtectedData.Protect(plain, Entropy, DataProtectionScope.CurrentUser);
+            string temp = path + ".tmp";
+            File.WriteAllBytes(temp, sealedData);
+            File.Move(temp, path, true);
+        }
+        finally { CryptographicOperations.ZeroMemory(plain); }
+    }
+
+    void Update(Func<StateData, StateData> change, bool notify = true)
+    {
+        lock (sync) { data = change(data); Save(); }
+        if (notify) Changed?.Invoke();
+    }
+
+    public void SetName(string name) => Update(d => d with { Name = Crypto.CleanName(name, Crypto.CleanName(Environment.MachineName, "Windows PC")) });
+    public void SetCursor(string? cursor) => Update(d => d with { Cursor = cursor }, notify: false);
+
+    /// <summary>Switches to another group (after pairing or rotation) and forgets members of the old one unless kept.</summary>
+    public void SetGroup(Group group, bool keepMembers)
+    {
+        group.Validate();
+        Update(d => d with { Group = group, Cursor = null, Members = keepMembers ? d.Members : new() });
+    }
+
+    public void SeeMember(string id, string name, string? platform, string? pub)
+    {
+        if (id == DeviceId) return;
+        Update(d =>
+        {
+            var members = new Dictionary<string, Member>(d.Members);
+            members.TryGetValue(id, out var old);
+            members[id] = new Member(Crypto.CleanName(name, "기기"), platform ?? old?.Platform ?? "", pub ?? old?.Pub, Crypto.Now);
+            return d with { Members = members };
+        });
+    }
+
+    public void RemoveMember(string id) => Update(d =>
+    {
+        var members = new Dictionary<string, Member>(d.Members);
+        members.Remove(id);
+        return d with { Members = members };
+    });
+
+    public void Dispose() => key.Dispose();
+}

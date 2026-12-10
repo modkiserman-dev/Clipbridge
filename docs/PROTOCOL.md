@@ -1,0 +1,65 @@
+# ClipBridge sync protocol v1
+
+All devices are equal. Devices that share a **group** exchange end-to-end encrypted messages through a
+[ntfy](https://ntfy.sh) server (default `https://ntfy.sh`). The server only ever sees ciphertext, the topic name
+and traffic metadata.
+
+Notation: `B64` = base64url without padding. `HKDF(ikm, info)` = HKDF-SHA256 with salt `UTF8("ClipBridge/v1")`,
+32-byte output. `SEAL(key, plain, aad)` = `0x01 ‖ nonce(12, random) ‖ AES-256-GCM(key, nonce, plain, aad) ‖ tag(16)`.
+JSON uses camelCase property names.
+
+## Group
+
+```json
+{ "v": 1, "server": "https://ntfy.sh", "root": "<B64 32 random bytes>" }
+```
+
+* topic = `"cb1-" + B64(HKDF(root, "ClipBridge/v1/topic")[0..24])` (36 chars)
+* encKey = `HKDF(root, "ClipBridge/v1/enc")`
+
+Every device generates a group of its own on first start, so a device is always in exactly one group.
+
+## Device
+
+* `id`: B64 of 16 random bytes, fixed per installation.
+* `name`: 1–40 characters, no control characters.
+* `pub`: static P-256 ECDH public key, B64 of X.509 SubjectPublicKeyInfo (91 bytes → 122 chars). Used only for key rotation.
+
+## Messages on the group topic
+
+Every ntfy message on the group topic has a message text of `B64(SEAL(encKey, JSON, "ClipBridge/v1/msg"))`.
+Messages that do not decrypt are ignored.
+
+| type | fields |
+|------|--------|
+| `hello` | `from`, `name`, `platform` (`windows`/`android`), `pub`, `time` |
+| `leave` | `from`, `name`, `time` |
+| `clip` | `id` (UUID), `from`, `name`, `time`, `mime` (`text/plain`/`image/png`), `size`, `sha` (B64 SHA-256 of the raw data), `text` (inline UTF-8 text) **or** `blob: true` |
+| `rotate` | `from`, `time`, `eph` (B64 SPKI of an ephemeral P-256 key), `keys` (map device id → `B64(SEAL(HKDF(ECDH(eph, devicePub), "ClipBridge/v1/rotate"), newRoot, "ClipBridge/v1/rotate:" + deviceId))`), `removed` (device ids) |
+
+`time` is Unix milliseconds. Text up to 2048 UTF-8 bytes is sent inline. Larger text and images are sent as an
+ntfy attachment (HTTP `PUT` with `Filename: clip.bin` and the encrypted message in the `Message` header). The
+attachment body is `SEAL(encKey, raw, "ClipBridge/v1/blob:" + id)`. Receivers check `size` and `sha`.
+Maximum raw size is 14 MiB (ntfy.sh limits attachments to 15 MB).
+
+Receivers ignore their own messages and remember the last ntfy message id to resume with `?since=<id>`.
+
+`rotate` replaces `root` (same server) for every device listed in `keys`; devices in `removed` cannot decrypt it.
+
+## Pairing (joining another device's group)
+
+1. The inviting device shows a 4-character code from the Crockford alphabet `0123456789ABCDEFGHJKMNPQRSTVWXYZ`
+   (`O`→`0`, `I`/`L`→`1` when typed), valid for 10 minutes.
+2. `p = PBKDF2-HMAC-SHA256(code, "ClipBridge/v1/pair", 100000 iterations, 64 bytes)`;
+   pair topic = `"cb1p-" + B64(p[0..18])`, pairKey = `p[32..64]`.
+   Pair messages are `B64(SEAL(pairKey, JSON, "ClipBridge/v1/pair"))`.
+3. Joiner → `{type:"join", nonce, from, name, platform, pub}` with an ephemeral P-256 key.
+4. Inviter → `{type:"offer", nonce, pub}` with its own ephemeral key.
+   Both compute `s = ECDH`, show `sas = (uint32 big-endian of HKDF(s, "ClipBridge/v1/sas")[0..4]) mod 10000`
+   as 4 digits, and the user compares them.
+5. User approves on the inviter → `{type:"welcome", nonce, box: B64(SEAL(HKDF(s, "ClipBridge/v1/wrap"), GroupJSON, "ClipBridge/v1/welcome"))}`.
+   Declining sends `{type:"reject", nonce}`.
+6. The joiner adopts the group, sends `leave` to its old group and `hello` to the new one.
+
+An attacker who guesses the code still cannot join without the user approving on the inviting device, and a
+man-in-the-middle produces different confirmation numbers on the two screens.
