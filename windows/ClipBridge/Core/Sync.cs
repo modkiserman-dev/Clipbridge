@@ -19,8 +19,9 @@ public sealed class Sync : IAsyncDisposable
     Task? loop;
     volatile bool needHello = true;
     long lastAnswer, lastAsk;
-    /// <summary>Devices heard from within this time are not asked again when a clip is sent.</summary>
+    /// <summary>A device counts as online when heard from within this time (devices say hello every 4 minutes).</summary>
     public static readonly TimeSpan FreshWindow = TimeSpan.FromMinutes(10);
+    static readonly TimeSpan HeartbeatInterval = TimeSpan.FromMinutes(4);
     /// <summary>A device that does not answer within this time is shown as offline.</summary>
     public static TimeSpan AnswerTimeout { get; set; } = TimeSpan.FromSeconds(30);
     /// <summary>Allowed clock difference between devices when matching answers to a question.</summary>
@@ -68,6 +69,7 @@ public sealed class Sync : IAsyncDisposable
                     try { await SendHello(current.Token, ask: true); } catch { needHello = true; throw; }
                     ExpectAnswers();
                 }
+                _ = Heartbeat(current.Token);
                 string since = State.Cursor ?? "12h";
                 var subscription = relay.Subscribe(group.Server, group.Topic, since, async ev =>
                 {
@@ -94,6 +96,20 @@ public sealed class Sync : IAsyncDisposable
         }
     }
 
+    /// <summary>Says hello every few minutes so the other devices can show this one as online.</summary>
+    async Task Heartbeat(CancellationToken cancellation)
+    {
+        try
+        {
+            while (!cancellation.IsCancellationRequested)
+            {
+                await Task.Delay(HeartbeatInterval, cancellation);
+                try { await SendHello(cancellation); } catch (Exception e) when (e is not OperationCanceledException) { }
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+
     /// <summary>Gives the other devices a moment to answer, then shows the silent ones as offline.</summary>
     void ExpectAnswers()
     {
@@ -110,8 +126,8 @@ public sealed class Sync : IAsyncDisposable
     bool NeedsCheck() => Crypto.Now - Interlocked.Read(ref lastAsk) > (long)AnswerTimeout.TotalMilliseconds
         && State.Members.Any(m => m.Value.Away || Crypto.Now - m.Value.LastSeen > (long)FreshWindow.TotalMilliseconds);
 
-    /// <summary>True unless the device closed or did not answer the last check, and this device is connected.</summary>
-    public bool IsOnline(Member member) => Status == SyncState.Online && !member.Away;
+    /// <summary>True when the device was heard from recently and did not close or miss a check, and this device is connected.</summary>
+    public bool IsOnline(Member member) => Status == SyncState.Online && !member.Away && Crypto.Now - member.LastSeen < (long)FreshWindow.TotalMilliseconds;
 
     static string Short(Exception e) => e is HttpRequestException ? "인터넷 연결 확인" : e.Message;
 

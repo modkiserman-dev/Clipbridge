@@ -89,6 +89,13 @@ class Sync(private val relay: Relay, val state: DeviceState, private val platfor
                     }
                 }
                 round = job
+                val beat = scope.launch {
+                    while (true) {
+                        delay(HEARTBEAT_MS)
+                        try { sendHello() } catch (e: CancellationException) { throw e } catch (_: Exception) { }
+                    }
+                }
+                job.invokeOnCompletion { beat.cancel() }
                 // An open stream only reports itself once data arrives; treat it as online after a moment.
                 val ended = withTimeoutOrNull(1500) { job.join(); true } ?: false
                 if (!ended) { failures = 0; set(SyncStatus.Online, "연결됨") }
@@ -204,7 +211,7 @@ class Sync(private val relay: Relay, val state: DeviceState, private val platfor
     }
 
     /** True when the device was heard from recently and this device is connected. */
-    fun isOnline(member: Member) = _status.value.status == SyncStatus.Online && !member.away
+    fun isOnline(member: Member) = _status.value.status == SyncStatus.Online && !member.away && Crypto.now() - member.lastSeen < FRESH_MS
 
     private suspend fun sendHello(ask: Boolean = false) {
         val g = state.currentGroup
@@ -287,7 +294,8 @@ class Sync(private val relay: Relay, val state: DeviceState, private val platfor
     fun close() = scope.cancel()
 
     companion object {
-        /** Devices heard from within this time are not asked again when a clip is sent. */
+        /** Devices say hello every 4 minutes; one heard from within 10 minutes counts as online. */
+        const val HEARTBEAT_MS = 4 * 60_000L
         const val FRESH_MS = 10 * 60_000L
         /** Allowed clock difference between devices when matching answers to a question. */
         const val CLOCK_SLACK_MS = 120_000L

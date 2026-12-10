@@ -8,6 +8,7 @@ class HomePage : Page
     readonly Label summary;
     readonly Label sendStatus;
     readonly FlowLayoutPanel deviceTiles = new() { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = true, Margin = new Padding(0, 4, 0, 4), BackColor = Theme.Surface };
+    readonly System.Windows.Forms.Timer refresh = new() { Interval = 30_000 };
     readonly Card startCard;
     readonly PictureBox preview = new() { SizeMode = PictureBoxSizeMode.Zoom, Size = new Size(360, 200), Visible = false, Margin = new Padding(0, 4, 0, 8), BackColor = Theme.Surface };
     readonly Label latestText;
@@ -56,6 +57,9 @@ class HomePage : Page
         Watch(h => shell.LatestChanged += h, h => shell.LatestChanged -= h, () => shell.OnUi(ShowLatest));
         Watch(h => shell.SendStatusChanged += h, h => shell.SendStatusChanged -= h, () => shell.OnUi(() => sendStatus.Text = shell.SendStatus));
         sendStatus.Text = shell.SendStatus;
+        refresh.Tick += (_, _) => RefreshStatus(); // Online/offline changes with time as well.
+        refresh.Start();
+        Disposed += (_, _) => refresh.Dispose();
         RefreshStatus();
         ShowLatest();
     }
