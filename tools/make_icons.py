@@ -11,12 +11,12 @@ S = 1024
 BLUE = (0x35, 0x5D, 0xE8, 255)
 G = 4 * 2 ** 0.5  # A 4-unit gap measured across a 45-degree cut.
 SHAPES = [
-    # Frame (8 wide, outer box 27..81 x 22..86). Top end cut along x+y = 93-G, right end along x+y = 125+G.
-    [(27, 22), (93 - G - 22, 22), (93 - G - 30, 30), (35, 30), (35, 78), (73, 78), (73, 125 + G - 73), (81, 125 + G - 81), (81, 86), (27, 86)],
+    # Frame (8 wide, outer box 27..81 x 22..86). Top end cut along x+y = 81-G, right end along x+y = 125+G.
+    [(27, 22), (81 - G - 22, 22), (81 - G - 30, 30), (35, 30), (35, 78), (73, 78), (73, 125 + G - 73), (81, 125 + G - 81), (81, 86), (27, 86)],
     # Shaft, ending inside the arrow head.
     [(43, 40), (71, 40), (71, 48), (43, 48)],
-    # Head: tip at (81, 44), wings 8 wide.
-    [(65, 28), (81, 44), (65, 60), (65 - G, 60 - G), (81 - 2 * G, 44), (65 - G, 28 + G)],
+    # Head: tip at (81, 44), wings 8 wide; the upper wing's top corner is level with the frame's top edge.
+    [(59, 22), (81, 44), (59, 66), (59 - G, 66 - G), (81 - 2 * G, 44), (59 - G, 22 + G)],
 ]
 # Android launchers mask the adaptive foreground to a circle or squircle inside the middle 66 units: shrink it to fit.
 SAFE_SCALE = 0.74
