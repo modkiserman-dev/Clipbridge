@@ -139,7 +139,10 @@ class Sync(private val relay: Relay, val state: DeviceState, private val platfor
         if (m.sha == null || m.size <= 0 || m.size > Protocol.MAX_DATA) return null
         val data = if (m.blob == true) {
             val url = ev.attachmentUrl ?: return null
-            Crypto.open(group.encKey, relay.download(group.server, url, Protocol.MAX_DATA + 64L), Protocol.blobAad(id))
+            val started = System.currentTimeMillis()
+            val packet = relay.download(group.server, url, Protocol.MAX_DATA + 64L)
+            log("받음: $mime ${packet.size / 1024} KB, 내려받기 ${System.currentTimeMillis() - started} ms, 보낸 뒤 ${"%.1f".format(maxOf(0L, Crypto.now() - m.time) / 1000.0)}초")
+            Crypto.open(group.encKey, packet, Protocol.blobAad(id))
         } else (m.text ?: "").toByteArray(Charsets.UTF_8)
         if (data.size.toLong() != m.size || Crypto.sha(data) != m.sha) throw SecurityException("수신한 내용의 무결성 검사에 실패했습니다.")
         Protocol.validateContent(mime, data)
@@ -167,15 +170,16 @@ class Sync(private val relay: Relay, val state: DeviceState, private val platfor
     }
 
     /** Encrypts and sends a clip to every device in the group. */
-    suspend fun send(mime: String, data: ByteArray): Clip = withContext(Dispatchers.IO) {
+    suspend fun send(mime: String, data: ByteArray, id: String = UUID.randomUUID().toString()): Clip = withContext(Dispatchers.IO) {
         Protocol.validateContent(mime, data)
         val g = state.currentGroup
-        val id = UUID.randomUUID().toString()
         val inline = mime == "text/plain" && data.size <= Protocol.MAX_INLINE_TEXT
         val m = Message("clip", id = id, from = state.deviceId, name = state.displayName, time = Crypto.now(), mime = mime, size = data.size.toLong(),
             sha = Crypto.sha(data), text = if (inline) String(data, Charsets.UTF_8) else null, blob = if (inline) null else true)
         val blob = if (inline) null else Crypto.seal(g.encKey, data, Protocol.blobAad(id))
+        val started = System.currentTimeMillis()
         relay.publish(g.server, g.topic, Protocol.encode(m, g.encKey, Protocol.MSG_AAD), blob)
+        log("보냄: $mime ${(blob?.size ?: data.size) / 1024} KB, 올리기 ${System.currentTimeMillis() - started} ms")
         Clip(id, state.deviceId, state.displayName, m.time, mime, data)
     }
 

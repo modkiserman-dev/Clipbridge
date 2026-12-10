@@ -23,8 +23,9 @@ object Notifications {
     fun service(context: Context, text: String): Notification =
         NotificationCompat.Builder(context, App.CHANNEL_SERVICE)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("ClipBridge 수신 대기 중")
+            .setContentTitle("ClipBridge 실행 중")
             .setContentText(text)
+            .addAction(0, "클립보드 보내기", PendingIntent.getActivity(context, 7, Intent(context, SendActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE))
             .setOngoing(true)
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_MIN)

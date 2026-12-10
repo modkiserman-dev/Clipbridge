@@ -31,7 +31,7 @@ class ClipboardBridge(private val context: Context) {
     /** Puts a received clip on the clipboard. Images use the history file when there is one, otherwise a cache copy. */
     suspend fun write(clip: Clip, item: HistoryItem?) = withContext(Dispatchers.IO) {
         if (clip.isImage) {
-            val file = if (item?.file != null) App.of(context).history.file(item) else cacheFile(clip.id, clip.data)
+            val file = if (item?.file != null) App.of(context).history.file(item) else cacheFile(clip.id + if (clip.mime == "image/jpeg") ".jpg" else ".png", clip.data)
             setImage(file)
         } else setText(clip.text())
     }
@@ -40,10 +40,10 @@ class ClipboardBridge(private val context: Context) {
         if (item.kind == HistoryKind.Image) setImage(App.of(context).history.file(item)) else setText(item.text ?: "")
     }
 
-    private fun cacheFile(id: String, data: ByteArray): File {
+    private fun cacheFile(name: String, data: ByteArray): File {
         val dir = File(context.cacheDir, "clips").apply { mkdirs() }
         dir.listFiles()?.filter { it.lastModified() < System.currentTimeMillis() - 86_400_000 }?.forEach { it.delete() }
-        return File(dir, "$id.png").apply { writeBytes(data) }
+        return File(dir, name).apply { writeBytes(data) }
     }
 
     private fun setText(text: String) {
@@ -71,6 +71,15 @@ class ClipboardBridge(private val context: Context) {
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) block() else main.post(block)
     }
 
+    /** When the current clipboard content was copied (0 if unknown). Reading this does not show Android's "pasted" notice. */
+    fun timestamp(): Long = try { manager.primaryClipDescription?.timestamp ?: 0L } catch (_: Exception) { 0L }
+
+    fun addListener(listener: ClipboardManager.OnPrimaryClipChangedListener) = manager.addPrimaryClipChangedListener(listener)
+    fun removeListener(listener: ClipboardManager.OnPrimaryClipChangedListener) = manager.removePrimaryClipChangedListener(listener)
+
+    /** True when the clipboard currently holds something ClipBridge put there itself. */
+    fun holdsOwn(): Boolean = try { manager.primaryClipDescription?.extras?.getBoolean(OWN_KEY) == true } catch (_: Exception) { false }
+
     /** Reads the current clipboard. Only works while one of our activities has focus (Android 10+). */
     suspend fun read(): Pair<String, ByteArray>? = withContext(Dispatchers.IO) {
         val clip = manager.primaryClip ?: return@withContext null
@@ -78,17 +87,18 @@ class ClipboardBridge(private val context: Context) {
         val item = clip.getItemAt(0)
         item.uri?.let { uri ->
             val type = context.contentResolver.getType(uri)
-            if (type != null && type.startsWith("image/")) return@withContext "image/png" to readImage(uri)
+            if (type != null && type.startsWith("image/")) return@withContext readImage(uri)
         }
         val text = item.coerceToText(context)?.toString()
         if (text.isNullOrEmpty()) null else "text/plain" to text.toByteArray()
     }
 
-    /** Reads an image and converts it to PNG unless it already is one. */
-    fun readImage(uri: Uri): ByteArray {
+    /** Reads an image as it is when it is a PNG or JPEG (no re-encoding, so it stays small); other formats become PNG. */
+    fun readImage(uri: Uri): Pair<String, ByteArray> {
         val bytes = context.contentResolver.openInputStream(uri)?.let { NtfyRelay.readLimited(it, Protocol.MAX_DATA.toLong()) }
             ?: throw IOException("이미지를 읽지 못했습니다.")
-        return toPng(bytes)
+        Protocol.imageMime(bytes)?.let { return it to bytes }
+        return "image/png" to toPng(bytes)
     }
 
     companion object {

@@ -15,10 +15,16 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
 
 class App : Application() {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -34,6 +40,13 @@ class App : Application() {
     private val _latest = MutableStateFlow<HistoryItem?>(null)
     val latest: StateFlow<HistoryItem?> = _latest
     val update = MutableStateFlow<Release?>(null)
+    /** "system", "light" or "dark"; the UI recomposes when it changes. */
+    val themeMode = MutableStateFlow("system")
+    /** Short text about automatic sending, shown on the home screen. */
+    val sendStatus = MutableStateFlow("이 기기에서 보낸 항목은 연결된 모든 기기로 바로 갑니다.")
+    private val outbox = Channel<Clip>(Channel.UNLIMITED)
+    @Volatile private var queued = 0
+    private val logFile by lazy { File(filesDir, "log.txt") }
 
     @Volatile var inForeground = false
         private set
@@ -44,6 +57,8 @@ class App : Application() {
         instance = this
         settings = AppSettings(this)
         history = History(filesDir.resolve("history"))
+        history.limit = { if (it == HistoryKind.Text) settings.historyTexts else settings.historyImages }
+        themeMode.value = settings.themeMode
         state = try {
             DeviceState(KeystoreStore(this), defaultName())
         } catch (e: Exception) {
@@ -51,7 +66,7 @@ class App : Application() {
             getSharedPreferences(KeystoreStore.PREFS, MODE_PRIVATE).edit().clear().commit()
             DeviceState(KeystoreStore(this), defaultName())
         }
-        sync = Sync(NtfyRelay("ClipBridge-Android/" + BuildConfig.VERSION_NAME), state, "android") { Log.i(TAG, it) }
+        sync = Sync(NtfyRelay("ClipBridge-Android/" + BuildConfig.VERSION_NAME), state, "android") { log(it) }
         clipboard = ClipboardBridge(this)
         _latest.value = history.latest()
         state.addListener { _revision.value++ }
@@ -68,10 +83,74 @@ class App : Application() {
 
             override fun onStop(owner: LifecycleOwner) {
                 inForeground = false
-                if (!settings.backgroundReceive) stopJob = scope.launch { delay(30_000); if (!inForeground && !settings.backgroundReceive) sync.stop() }
+                if (!settings.backgroundReceive && !settings.autoScreenshots) stopJob = scope.launch { delay(30_000); if (!inForeground && !settings.backgroundReceive && !settings.autoScreenshots) sync.stop() }
             }
         })
-        if (settings.backgroundReceive) SyncService.start(this)
+        if (settings.backgroundReceive || settings.autoScreenshots) SyncService.start(this)
+        scope.launch(Dispatchers.IO) { sendLoop() }
+    }
+
+    /** Writes a line to the diagnostic log (kept small) and to logcat. */
+    fun log(message: String) {
+        Log.i(TAG, message)
+        try {
+            synchronized(logFile) {
+                if (logFile.length() > 200_000) logFile.writeText(logFile.readLines().takeLast(400).joinToString("\n", postfix = "\n"))
+                logFile.appendText(SimpleDateFormat("MM-dd HH:mm:ss", Locale.KOREA).format(Date()) + " " + message + "\n")
+            }
+        } catch (_: Exception) { }
+    }
+
+    fun readLog(): String = try { synchronized(logFile) { if (logFile.exists()) logFile.readText().takeLast(30_000) else "" } } catch (_: Exception) { "" }
+
+    /**
+     * Shares something this device copied or captured: keeps it in the history right away and
+     * queues it, so items made during a slow upload are never dropped.
+     */
+    fun share(mime: String, data: ByteArray, origin: String = "이 기기"): Boolean {
+        try { Protocol.validateContent(mime, data) } catch (e: Exception) { sendStatus.value = "보내지 않음: ${e.message}"; return false }
+        val clip = Clip(UUID.randomUUID().toString(), state.deviceId, state.displayName, Crypto.now(), mime, data)
+        if (settings.saveHistory) history.add(clip, origin)
+        if (state.memberList.isEmpty()) { sendStatus.value = "연결된 기기가 없어 기록에만 저장했습니다."; return false }
+        synchronized(this) { queued++ }
+        outbox.trySend(clip)
+        return true
+    }
+
+    /**
+     * Sends what is on the clipboard now. Android lets an app read the clipboard only while it is in front,
+     * so this runs when ClipBridge comes to the front, while it stays there, and from the notification button.
+     * Returns a message for the user when [manual], otherwise null.
+     */
+    suspend fun captureClipboard(manual: Boolean): String? {
+        val stamp = clipboard.timestamp()
+        if (!manual && stamp != 0L && stamp == settings.lastClipboardStamp) return null
+        if (clipboard.holdsOwn()) { settings.lastClipboardStamp = stamp; return if (manual) "ClipBridge가 받아서 넣은 항목이라 다시 보내지 않았습니다." else null }
+        val content = try { clipboard.read() } catch (e: Exception) { return if (manual) "클립보드를 읽지 못했습니다: ${e.message}" else null }
+        settings.lastClipboardStamp = stamp
+        if (content == null) return if (manual) "클립보드에 텍스트나 이미지가 없습니다." else null
+        val hash = Crypto.sha(content.second)
+        if (!manual && hash == settings.lastClipboardHash) return null
+        settings.lastClipboardHash = hash
+        log("클립보드 자동 보내기: ${content.first} ${content.second.size / 1024} KB")
+        return if (share(content.first, content.second)) "연결된 기기로 보내는 중입니다." else sendStatus.value
+    }
+
+    private suspend fun sendLoop() {
+        for (clip in outbox) {
+            val waiting = synchronized(this) { queued } - 1
+            val kind = if (clip.isImage) "이미지" else "텍스트"
+            sendStatus.value = "$kind 보내는 중…" + if (waiting > 0) " (대기 ${waiting}개)" else ""
+            var error: Exception? = null
+            for (attempt in 0 until 3) {
+                try { sync.send(clip.mime, clip.data, clip.id); error = null; break } catch (e: Exception) {
+                    error = e; log("보내기 실패: ${e.message}"); delay(2000L + attempt * 3000L)
+                }
+            }
+            synchronized(this) { queued-- }
+            val time = SimpleDateFormat("HH:mm:ss", Locale.KOREA).format(Date())
+            sendStatus.value = if (error == null) "$time ${kind}을(를) 보냈습니다." else "보내지 못했습니다: ${error.message}"
+        }
     }
 
     private fun defaultName(): String {
@@ -109,7 +188,7 @@ class App : Application() {
 class AppSettings(context: Context) {
     private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
     var backgroundReceive: Boolean
-        get() = prefs.getBoolean("background", false)
+        get() = prefs.getBoolean("background", true)
         set(v) = prefs.edit().putBoolean("background", v).apply()
     var notifications: Boolean
         get() = prefs.getBoolean("notifications", true)
@@ -120,6 +199,25 @@ class AppSettings(context: Context) {
     var checkUpdates: Boolean
         get() = prefs.getBoolean("updates", true)
         set(v) = prefs.edit().putBoolean("updates", v).apply()
+    var autoScreenshots: Boolean
+        get() = prefs.getBoolean("screenshots", false)
+        set(v) = prefs.edit().putBoolean("screenshots", v).apply()
+    var themeMode: String
+        get() = prefs.getString("theme", "system") ?: "system"
+        set(v) = prefs.edit().putString("theme", v).apply()
+    var historyTexts: Int
+        get() = prefs.getInt("historyTexts", History.MAX_PER_KIND)
+        set(v) = prefs.edit().putInt("historyTexts", v.coerceIn(0, History.MAX_PER_KIND)).apply()
+    var historyImages: Int
+        get() = prefs.getInt("historyImages", History.MAX_PER_KIND)
+        set(v) = prefs.edit().putInt("historyImages", v.coerceIn(0, History.MAX_PER_KIND)).apply()
+    var lastClipboardStamp: Long
+        get() = prefs.getLong("lastClipStamp", 0L)
+        set(v) = prefs.edit().putLong("lastClipStamp", v).apply()
+    /** Hash of the last clipboard content sent automatically, so reopening the app does not send it again. */
+    var lastClipboardHash: String?
+        get() = prefs.getString("lastClip", null)
+        set(v) = prefs.edit().putString("lastClip", v).apply()
     var skippedVersion: String?
         get() = prefs.getString("skipped", null)
         set(v) = prefs.edit().putString("skipped", v).apply()

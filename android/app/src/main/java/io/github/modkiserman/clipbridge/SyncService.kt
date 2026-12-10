@@ -12,18 +12,22 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
-/** Optional foreground service that keeps the sync connection open while the app is in the background. */
+/** Foreground service that keeps the sync connection open in the background and watches for new screenshots. */
 class SyncService : Service() {
     private var watcher: Job? = null
+    private var screenshots: ScreenshotWatcher? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val app = App.of(this)
-        if (!app.settings.backgroundReceive) { stopSelf(); return START_NOT_STICKY }
+        if (!app.settings.backgroundReceive && !app.settings.autoScreenshots) { stopSelf(); return START_NOT_STICKY }
         val type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
         ServiceCompat.startForeground(this, Notifications.SERVICE_ID, Notifications.service(this, "연결 중"), type)
         app.sync.start()
+        if (app.settings.autoScreenshots && ScreenshotWatcher.allowed(this)) {
+            if (screenshots == null) screenshots = ScreenshotWatcher(app).also { it.start() }
+        } else { screenshots?.stop(); screenshots = null }
         watcher?.cancel()
         watcher = app.scope.launch {
             app.sync.status.collectLatest { s ->
@@ -37,6 +41,7 @@ class SyncService : Service() {
     }
 
     override fun onDestroy() {
+        screenshots?.stop()
         watcher?.cancel()
         super.onDestroy()
     }
@@ -54,6 +59,7 @@ class SyncService : Service() {
 
 class BootReceiver : android.content.BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (App.of(context).settings.backgroundReceive) SyncService.start(context)
+        val s = App.of(context).settings
+        if (s.backgroundReceive || s.autoScreenshots) SyncService.start(context)
     }
 }

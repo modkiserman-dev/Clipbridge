@@ -9,7 +9,7 @@ enum class HistoryKind { Text, Image }
 
 data class HistoryItem(val id: String, val kind: HistoryKind, val time: Long, val origin: String, val text: String?, val file: String?, val pinned: Boolean = false)
 
-/** Keeps the latest 50 texts and 50 images (pinned items are kept in addition). */
+/** Keeps the latest texts and images (up to 50 each; pinned items are kept in addition). */
 class History(private val dir: File) {
     companion object {
         const val MAX_PER_KIND = 50
@@ -20,6 +20,8 @@ class History(private val dir: File) {
     private val index = File(dir, "index.json")
     private var items = mutableListOf<HistoryItem>()
     private val listeners = mutableListOf<() -> Unit>()
+    /** How many unpinned items of each kind to keep (0 to 50). */
+    var limit: (HistoryKind) -> Int = { MAX_PER_KIND }
 
     init {
         dir.mkdirs()
@@ -48,18 +50,22 @@ class History(private val dir: File) {
 
     fun file(item: HistoryItem) = File(dir, item.file!!)
 
+    fun mime(item: HistoryItem) = if (item.file?.endsWith(".jpg") == true) "image/jpeg" else "image/png"
+
     fun add(clip: Clip, origin: String = clip.fromName): HistoryItem? {
         val item: HistoryItem
         synchronized(lock) {
             val time = maxOf(Crypto.now(), (items.maxOfOrNull { it.time } ?: 0) + 1)
             if (!clip.isImage) {
                 val text = clip.text()
+                if (limit(HistoryKind.Text) <= 0) return null
                 if (text.isBlank() || text.length > MAX_TEXT) return null
                 val same = items.firstOrNull { it.kind == HistoryKind.Text && it.text == text }
                 if (same != null) items.remove(same)
                 item = HistoryItem(clip.id, HistoryKind.Text, time, origin, text, null, same?.pinned ?: false)
             } else {
-                val name = MessageDigest.getInstance("SHA-256").digest(clip.data).joinToString("") { "%02x".format(it) }.take(32) + ".png"
+                if (limit(HistoryKind.Image) <= 0) return null
+                val name = MessageDigest.getInstance("SHA-256").digest(clip.data).joinToString("") { "%02x".format(it) }.take(32) + (if (clip.mime == "image/jpeg") ".jpg" else ".png")
                 val same = items.firstOrNull { it.kind == HistoryKind.Image && it.file == name }
                 if (same != null) items.remove(same) else File(dir, name).writeBytes(clip.data)
                 item = HistoryItem(clip.id, HistoryKind.Image, time, origin, null, name, same?.pinned ?: false)
@@ -73,7 +79,7 @@ class History(private val dir: File) {
     }
 
     private fun trim(kind: HistoryKind) {
-        items.filter { it.kind == kind && !it.pinned }.sortedByDescending { it.time }.drop(MAX_PER_KIND).forEach { delete(it) }
+        items.filter { it.kind == kind && !it.pinned }.sortedByDescending { it.time }.drop(limit(kind).coerceIn(0, MAX_PER_KIND)).forEach { delete(it) }
     }
 
     private fun delete(item: HistoryItem) {
@@ -94,6 +100,12 @@ class History(private val dir: File) {
             trim(items[at].kind)
             save()
         }
+        changed()
+    }
+
+    /** Applies a lowered limit right away. */
+    fun enforce() {
+        synchronized(lock) { trim(HistoryKind.Text); trim(HistoryKind.Image); save() }
         changed()
     }
 

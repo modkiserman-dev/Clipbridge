@@ -29,7 +29,7 @@ class ShareActivity : ComponentActivity() {
         app.sync.start()
         val share = intent
         setContent {
-            ClipBridgeTheme {
+            ClipBridgeTheme(app) {
                 var phase by remember { mutableStateOf(if (app.state.memberList.isEmpty()) Phase.NoDevices else Phase.Sending) }
                 var error by remember { mutableStateOf("") }
                 var attempt by remember { mutableIntStateOf(0) }
@@ -38,8 +38,9 @@ class ShareActivity : ComponentActivity() {
                     phase = Phase.Sending
                     try {
                         val (mime, data) = withContext(Dispatchers.IO) { read(share) }
-                        val clip = app.sync.send(mime, data)
-                        if (app.settings.saveHistory) app.history.add(clip, "이 기기")
+                        val id = java.util.UUID.randomUUID().toString()
+                        if (attempt == 0 && app.settings.saveHistory) app.history.add(io.github.modkiserman.clipbridge.core.Clip(id, app.state.deviceId, app.state.displayName, io.github.modkiserman.clipbridge.core.Crypto.now(), mime, data), "이 기기")
+                        app.sync.send(mime, data, id)
                         phase = Phase.Done
                         delay(900)
                         finish()
@@ -66,7 +67,7 @@ class ShareActivity : ComponentActivity() {
                                 Text("먼저 ClipBridge에서 다른 기기를 연결해 주세요.")
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Button(onClick = {
-                                        startActivity(Intent(this@ShareActivity, MainActivity::class.java).putExtra(MainActivity.EXTRA_PAGE, Page.Devices.name))
+                                        startActivity(Intent(this@ShareActivity, MainActivity::class.java).putExtra(MainActivity.EXTRA_PAGE, Page.Settings.name))
                                         finish()
                                     }) { Text("기기 연결하기") }
                                     TextButton(onClick = { finish() }) { Text("닫기") }
@@ -82,7 +83,7 @@ class ShareActivity : ComponentActivity() {
     private fun read(share: Intent): Pair<String, ByteArray> {
         val type = share.type ?: ""
         val stream = IntentCompat.getParcelableExtra(share, Intent.EXTRA_STREAM, Uri::class.java) ?: share.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
-        if (type.startsWith("image/") && stream != null) return "image/png" to App.of(this).clipboard.readImage(stream)
+        if (type.startsWith("image/") && stream != null) return App.of(this).clipboard.readImage(stream)
         val text = share.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
         if (!text.isNullOrEmpty()) return "text/plain" to text.toByteArray()
         throw IllegalArgumentException("이미지 한 장이나 텍스트를 공유해 주세요.")

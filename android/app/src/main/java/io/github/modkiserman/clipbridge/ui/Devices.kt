@@ -25,8 +25,9 @@ import io.github.modkiserman.clipbridge.core.PairInvite
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+/** Device list and pairing, shown in Settings. */
 @Composable
-fun DevicesScreen(app: App, toast: (String) -> Unit) {
+fun DevicesSection(app: App, toast: (String) -> Unit) {
     val scope = rememberCoroutineScope()
     val revision by app.revision.collectAsState()
     val members = remember(revision) { app.state.memberList }
@@ -34,36 +35,32 @@ fun DevicesScreen(app: App, toast: (String) -> Unit) {
     var showJoin by remember { mutableStateOf(false) }
     var rename by remember { mutableStateOf<String?>(null) }
     var removeTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
-    var confirmLeave by remember { mutableStateOf(false) }
     val uri = LocalUriHandler.current
 
-    ScreenColumn {
-        SectionCard("이 기기") {
-            Text(app.state.displayName, style = MaterialTheme.typography.titleMedium)
+    SectionCard("기기") {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("이 기기", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(remember(revision) { app.state.displayName }, style = MaterialTheme.typography.titleMedium)
+            }
             OutlinedButton(onClick = { rename = app.state.displayName }) { Text("이름 변경") }
         }
-        SectionCard("연결된 기기") {
-            Muted("같은 그룹의 기기끼리 클립보드를 주고받습니다. PC 없이 폰과 태블릿끼리도 연결할 수 있습니다.")
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { showAdd = true }) { Text("기기 추가") }
-                OutlinedButton(onClick = { showJoin = true }) { Text("코드 입력") }
-            }
-            if (members.isEmpty()) Muted("아직 연결된 기기가 없습니다.")
-            members.forEach { (id, m) ->
-                ListItem(
-                    leadingContent = { Icon(if (m.platform == "windows") Icons.Filled.Laptop else Icons.Filled.Smartphone, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-                    headlineContent = { Text(m.name) },
-                    supportingContent = { Text("${if (m.platform == "windows") "Windows" else "Android"} · 마지막 활동 ${ago(m.lastSeen)}") },
-                    trailingContent = { TextButton(onClick = { removeTarget = id to m.name }) { Text("제거", color = Danger) } },
-                    colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
-                )
-            }
-            if (members.isNotEmpty()) TextButton(onClick = { confirmLeave = true }) { Text("이 기기를 그룹에서 빼기", color = Danger) }
+        Muted("같은 그룹의 기기끼리 클립보드를 주고받습니다. PC 없이 폰과 태블릿끼리도 연결할 수 있습니다.")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { showAdd = true }) { Text("기기 추가") }
+            OutlinedButton(onClick = { showJoin = true }) { Text("코드 입력") }
         }
-        SectionCard("PC용 프로그램") {
-            Muted("Windows PC에서 아래 페이지의 ClipBridge.exe를 내려받아 실행하면 됩니다. 설치 없이 파일 하나로 동작합니다.")
-            OutlinedButton(onClick = { uri.openUri(Updater.RELEASES_PAGE) }) { Text("GitHub에서 열기") }
+        if (members.isEmpty()) Muted("아직 연결된 기기가 없습니다.")
+        members.forEach { (id, m) ->
+            ListItem(
+                leadingContent = { Icon(if (m.platform == "windows") Icons.Filled.Laptop else Icons.Filled.Smartphone, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                headlineContent = { Text(m.name) },
+                supportingContent = { Text("${if (m.platform == "windows") "Windows" else "Android"} · 마지막 활동 ${ago(m.lastSeen)}") },
+                trailingContent = { TextButton(onClick = { removeTarget = id to m.name }) { Text("삭제", color = Danger) } },
+                colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
+            )
         }
+        TextButton(onClick = { uri.openUri(Updater.RELEASES_PAGE) }) { Text("PC용 프로그램 받기 (GitHub)") }
     }
 
     if (showAdd) AddDeviceDialog(app) { showAdd = false }
@@ -81,19 +78,12 @@ fun DevicesScreen(app: App, toast: (String) -> Unit) {
     removeTarget?.let { (id, name) ->
         AlertDialog(
             onDismissRequest = { removeTarget = null },
-            title = { Text("‘$name’ 제거") },
-            text = { Text("남은 기기들은 새 암호 키로 자동 전환되고, 제거된 기기는 더 이상 내용을 받을 수 없습니다.") },
-            confirmButton = { TextButton(onClick = { removeTarget = null; scope.launch { try { app.sync.remove(id); toast("제거했습니다.") } catch (e: Exception) { toast("제거하지 못했습니다: ${e.message}") } } }) { Text("제거", color = Danger) } },
+            title = { Text("‘$name’ 삭제") },
+            text = { Text("남은 기기들은 새 암호 키로 자동 전환되고, 삭제된 기기는 더 이상 내용을 받을 수 없습니다.") },
+            confirmButton = { TextButton(onClick = { removeTarget = null; scope.launch { try { app.sync.remove(id); toast("삭제했습니다.") } catch (e: Exception) { toast("삭제하지 못했습니다: ${e.message}") } } }) { Text("삭제", color = Danger) } },
             dismissButton = { TextButton(onClick = { removeTarget = null }) { Text("취소") } },
         )
     }
-    if (confirmLeave) AlertDialog(
-        onDismissRequest = { confirmLeave = false },
-        title = { Text("그룹에서 빼기") },
-        text = { Text("이 기기를 현재 그룹에서 빼고 새 그룹을 시작합니다. 다시 연결하려면 코드를 다시 입력해야 합니다.") },
-        confirmButton = { TextButton(onClick = { confirmLeave = false; scope.launch { try { app.sync.leave() } catch (e: Exception) { toast(e.message ?: "실패") } } }) { Text("빼기", color = Danger) } },
-        dismissButton = { TextButton(onClick = { confirmLeave = false }) { Text("취소") } },
-    )
 }
 
 @Composable
@@ -122,7 +112,7 @@ fun AddDeviceDialog(app: App, close: () -> Unit) {
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (request == null) {
-                    Text("연결할 기기의 ClipBridge에서 ‘코드 입력’을 누르고 아래 코드를 입력하세요.")
+                    Text("연결할 기기의 ClipBridge에서 ‘코드 입력’(PC는 ‘다른 기기의 코드 입력’)을 누르고 아래 코드를 입력하세요.")
                     BigCode(if (left > 0) PairCode.display(invite.code) else "만료")
                     Muted(if (left > 0) "${left / 60000}:${"%02d".format((left / 1000) % 60)} 남음" else "닫고 다시 ‘기기 추가’를 눌러 주세요.")
                     Muted(info)
