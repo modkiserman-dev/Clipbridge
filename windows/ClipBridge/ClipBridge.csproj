@@ -23,6 +23,8 @@
     <DebugType>embedded</DebugType>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <SatelliteResourceLanguages>ko;en</SatelliteResourceLanguages>
+    <!-- Controls are built in code, not in the designer. -->
+    <NoWarn>$(NoWarn);WFO1000</NoWarn>
   </PropertyGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />

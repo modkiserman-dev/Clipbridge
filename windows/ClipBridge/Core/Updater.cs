@@ -10,7 +10,7 @@ public sealed record ReleaseInfo(Version Version, string Tag, string Notes, stri
 /// <summary>Checks GitHub Releases for a newer version and replaces the running exe in place.</summary>
 public static class Updater
 {
-    public const string Repository = "modkiserman-dev/ClipBridge";
+    public const string Repository = "modkiserman-dev/Clipbridge";
     public static string ReleasesPage => $"https://github.com/{Repository}/releases/latest";
     public static string ApkDownload => $"https://github.com/{Repository}/releases/latest/download/ClipBridge.apk";
 
