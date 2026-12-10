@@ -1,0 +1,19 @@
+# .NET
+bin/
+obj/
+*.user
+.vs/
+out/
+# Android / Gradle
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+*.jks
+*.keystore
+captures/
+# OS
+.DS_Store
+Thumbs.db
+self-test*.txt
