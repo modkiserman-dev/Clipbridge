@@ -5,7 +5,7 @@ import os, sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 S = 1024
 
-def draw(size=S, background=True):
+def draw(size=S, background=True, cutout=False):
     img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
     if background:
@@ -20,7 +20,7 @@ def draw(size=S, background=True):
         ImageDraw.Draw(mask).rounded_rectangle([40, 40, S - 40, S - 40], radius=220, fill=255)
         img.paste(grad, (0, 0), mask)
     white = (255, 255, 255, 255)
-    blue = (37, 99, 235, 255)
+    blue = (0, 0, 0, 0) if cutout else (37, 99, 235, 255)
     # Clipboard board.
     d.rounded_rectangle([262, 230, 762, 850], radius=70, fill=white)
     # Clip at the top.
@@ -54,7 +54,7 @@ def main():
     for name, px in {"mdpi": 24, "hdpi": 36, "xhdpi": 48, "xxhdpi": 72, "xxxhdpi": 96}.items():
         folder = os.path.join(res, "drawable-" + name)
         os.makedirs(folder, exist_ok=True)
-        m = draw(px, background=False)
+        m = draw(px, background=False, cutout=True)
         alpha = m.split()[3]
         out = Image.new("RGBA", m.size, (255, 255, 255, 0))
         out.putalpha(alpha)

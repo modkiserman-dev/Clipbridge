@@ -1,0 +1,81 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Publish single-file exe
+        shell: pwsh
+        run: |
+          $version = '${{ github.ref_name }}'.TrimStart('v')
+          dotnet publish windows/ClipBridge/ClipBridge.csproj -c Release -o out -p:Version=$version
+      - name: Self-test
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath out/ClipBridge.exe -ArgumentList '--self-test', "$PWD\self-test.txt" -Wait -PassThru
+          Get-Content self-test.txt
+          if ($p.ExitCode -ne 0) { throw "self-test failed" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: out/ClipBridge.exe
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Signed release APK
+        working-directory: android
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then echo "::error::ANDROID_KEYSTORE_BASE64 secret is missing"; exit 1; fi
+          export ANDROID_KEY_ALIAS=clipbridge ANDROID_KEY_PASSWORD="$ANDROID_KEYSTORE_PASSWORD"
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          export ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/release.jks"
+          gradle --no-daemon testReleaseUnitTest assembleRelease -PappVersion="${GITHUB_REF_NAME#v}"
+          cp app/build/outputs/apk/release/app-release.apk ../ClipBridge.apk
+          rm -f "$RUNNER_TEMP/release.jks"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: ClipBridge.apk
+
+  publish:
+    needs: [windows, android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum ClipBridge.exe ClipBridge.apk > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          notes="../docs/release-notes/${GITHUB_REF_NAME}.md"
+          if [ -f "$notes" ]; then flags=(--notes-file "$notes"); else flags=(--generate-notes); fi
+          gh release create "$GITHUB_REF_NAME" ClipBridge.exe ClipBridge.apk SHA256SUMS.txt --title "ClipBridge ${GITHUB_REF_NAME#v}" "${flags[@]}"

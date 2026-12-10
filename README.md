@@ -1,3 +1,58 @@
+<p align="center"><img src="docs/icon.png" width="96" alt=""></p>
+
 # ClipBridge
 
 PC, 폰, 태블릿 사이에서 클립보드(텍스트·스크린샷)를 주고받는 앱입니다.
+태블릿에서 찍은 스크린샷을 공유 → **ClipBridge로 보내기**를 누르면, PC에서 바로 **Ctrl+V**로 붙여넣을 수 있습니다.
+
+- **기기끼리 동등하게 연결** — PC가 없어도 폰↔태블릿끼리 연결됩니다.
+- **4자리 코드로 연결** — 카메라가 없어도 됩니다. 새 기기는 기존 기기에서 확인 숫자를 보고 ‘허용’해야 들어옵니다.
+- **종단간 암호화** — 기기에서 AES-256-GCM으로 암호화한 뒤 중계 서버(기본값 [ntfy.sh](https://ntfy.sh))를 거칩니다. 서버는 내용을 볼 수 없습니다.
+- **클립보드 기록** — 텍스트와 이미지를 각각 최근 50개까지 보관하고, 누르면 바로 다시 복사됩니다. 고정한 항목은 지워지지 않습니다.
+- **자동 업데이트 알림** — 새 버전이 GitHub Releases에 올라오면 앱에서 알려 줍니다. Windows 앱은 버튼 하나로 업데이트됩니다.
+
+## 설치
+
+[최신 릴리스](https://github.com/modkiserman-dev/Clipbridge/releases/latest)에서 내려받습니다.
+
+| 기기 | 파일 | 설명 |
+|---|---|---|
+| Windows 10/11 (64비트) | `ClipBridge.exe` | 설치 없이 파일 하나로 실행됩니다. 원하는 폴더에 두고 실행하세요. |
+| Android 9 이상 | `ClipBridge.apk` | 내려받아 열면 설치됩니다. ‘출처를 알 수 없는 앱’ 허용이 필요할 수 있습니다. |
+
+> 처음 실행할 때 Windows SmartScreen 경고가 나올 수 있습니다(코드 서명 인증서가 없는 개인 배포). **추가 정보 → 실행**을 누르면 됩니다.
+
+## 사용법
+
+1. 한 기기에서 **기기 → 기기 추가**를 누르면 4자리 코드가 나옵니다(10분 유효).
+2. 연결할 기기에서 **기기 → 코드 입력**에 그 코드를 넣습니다.
+3. 두 화면에 같은 확인 숫자가 보이면, 첫 기기에서 **허용**을 누릅니다.
+4. 이후에는
+   - Android: 스크린샷·사진·텍스트에서 **공유 → ClipBridge로 보내기**
+   - Windows: 홈의 **현재 클립보드 보내기**, 또는 ‘복사할 때마다 자동으로 보내기’
+   - 받은 항목은 자동으로 클립보드에 들어갑니다. 지난 항목은 **클립보드 기록**에서 다시 꺼내 쓰세요.
+
+Android에서 앱을 닫아도 받으려면 **설정 → 백그라운드에서도 받기**를 켜세요.
+
+## 제한
+
+- 한 항목 최대 14 MiB. 이미지는 PNG로 주고받습니다.
+- 무료 ntfy.sh 서버는 첨부 파일을 3시간 보관하고, 방문자당 총량 제한이 있습니다([ntfy 문서](https://docs.ntfy.sh/publish/)). 많이 쓰면 설정에서 직접 운영하는 ntfy 서버 주소로 바꿀 수 있습니다.
+- 12시간 넘게 꺼져 있던 기기는 그 사이 기기 제거(키 교체)를 놓칠 수 있어, 그때는 다시 연결해야 합니다.
+
+## 개발
+
+```
+windows/ClipBridge   .NET 10 WinForms (단일 exe)
+android/             Kotlin + Jetpack Compose
+docs/PROTOCOL.md     두 앱이 공유하는 동기화·암호화 프로토콜
+```
+
+- Windows: `dotnet publish windows/ClipBridge/ClipBridge.csproj -c Release -o out` → `out/ClipBridge.exe --self-test result.txt`
+- Android: `cd android && gradle testDebugUnitTest assembleDebug`
+- 릴리스: `v1.2.3` 형식의 태그를 푸시하면 GitHub Actions가 exe와 서명된 APK를 빌드해 릴리스에 올립니다.
+  APK 서명에는 리포 Secrets의 `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`가 필요합니다.
+
+## 라이선스
+
+MIT. QRCoder(MIT)를 사용합니다.
