@@ -10,18 +10,24 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import io.github.modkiserman.clipbridge.App
 import io.github.modkiserman.clipbridge.BuildConfig
+import io.github.modkiserman.clipbridge.ScreenshotWatcher
 import io.github.modkiserman.clipbridge.SyncService
 import io.github.modkiserman.clipbridge.Updater
 import io.github.modkiserman.clipbridge.core.Group
+import io.github.modkiserman.clipbridge.core.History
+import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
 @Composable
@@ -36,6 +42,36 @@ private fun ToggleRow(title: String, description: String, checked: Boolean, onCh
     }
 }
 
+/** Slider from 0 to 50 with a number box on its right; either one can be used. */
+@Composable
+private fun LimitRow(label: String, initial: Int, onChange: (Int) -> Unit) {
+    var value by remember { mutableIntStateOf(initial) }
+    var text by remember { mutableStateOf(initial.toString()) }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(label, modifier = Modifier.width(56.dp))
+        Slider(
+            value = value.toFloat(), valueRange = 0f..History.MAX_PER_KIND.toFloat(), steps = History.MAX_PER_KIND - 1,
+            onValueChange = { value = it.roundToInt(); text = value.toString() },
+            onValueChangeFinished = { onChange(value) },
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(Modifier.width(8.dp))
+        OutlinedTextField(
+            value = text,
+            onValueChange = { t ->
+                val digits = t.filter { it.isDigit() }.take(2)
+                text = digits
+                digits.toIntOrNull()?.let { n -> value = n.coerceIn(0, History.MAX_PER_KIND); if (n > History.MAX_PER_KIND) text = value.toString(); onChange(value) }
+            },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            textStyle = MaterialTheme.typography.bodyLarge.copy(textAlign = TextAlign.Center),
+            modifier = Modifier.width(72.dp),
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(app: App, toast: (String) -> Unit) {
     val context = LocalContext.current
@@ -43,35 +79,71 @@ fun SettingsScreen(app: App, toast: (String) -> Unit) {
     val uri = LocalUriHandler.current
     val s = app.settings
     var background by remember { mutableStateOf(s.backgroundReceive) }
+    var screenshots by remember { mutableStateOf(s.autoScreenshots && ScreenshotWatcher.allowed(context)) }
     var notifications by remember { mutableStateOf(s.notifications) }
     var history by remember { mutableStateOf(s.saveHistory) }
     var updates by remember { mutableStateOf(s.checkUpdates) }
     var server by remember { mutableStateOf(app.state.currentGroup.server) }
     var checking by remember { mutableStateOf(false) }
+    val theme by app.themeMode.collectAsState()
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    val mediaPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        screenshots = granted
+        s.autoScreenshots = granted
+        if (granted) SyncService.start(context) else toast("사진 접근을 허용해야 새 스크린샷을 찾을 수 있습니다.")
+    }
+
+    fun refreshService() {
+        if (s.backgroundReceive || s.autoScreenshots) SyncService.start(context) else SyncService.stop(context)
+    }
 
     ScreenColumn {
-        SectionCard("받기") {
-            ToggleRow("백그라운드에서도 받기", "앱을 닫아도 다른 기기에서 보낸 항목을 받아 바로 클립보드에 넣습니다. 알림창에 작은 상시 알림이 표시되고 배터리를 조금 더 씁니다.", background) { v ->
+        DevicesSection(app, toast)
+
+        SectionCard("주고받기") {
+            ToggleRow("백그라운드에서도 받기", "앱을 닫아도 다른 기기에서 보낸 항목을 받아 바로 클립보드에 넣습니다. 알림창에 작은 상시 알림이 표시되고, 거기의 ‘클립보드 보내기’ 버튼으로 복사한 내용을 바로 보낼 수 있습니다.", background) { v ->
                 background = v; s.backgroundReceive = v
-                if (v) {
-                    if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
-                        permission.launch(Manifest.permission.POST_NOTIFICATIONS)
-                    SyncService.start(context)
-                } else SyncService.stop(context)
+                if (v && Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+                    permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                refreshService()
             }
-            if (background) {
+            ToggleRow("새 스크린샷 자동 보내기", "스크린샷을 찍으면 저장되는 즉시 연결된 기기로 보냅니다. 사진 접근 권한이 필요합니다(‘모두 허용’을 골라 주세요).", screenshots) { v ->
+                if (v && !ScreenshotWatcher.allowed(context)) { mediaPermission.launch(ScreenshotWatcher.permission); return@ToggleRow }
+                screenshots = v; s.autoScreenshots = v
+                refreshService()
+            }
+            if (background || screenshots) {
                 val pm = context.getSystemService(PowerManager::class.java)
                 if (!pm.isIgnoringBatteryOptimizations(context.packageName)) {
-                    Muted("삼성 기기는 배터리 최적화 때문에 연결이 끊길 수 있습니다. ‘제한 없음’으로 바꾸면 안정적으로 받습니다.")
+                    Muted("삼성 기기는 배터리 최적화 때문에 연결이 끊길 수 있습니다. 앱 정보 → 배터리에서 ‘제한 없음’으로 바꾸면 안정적으로 동작합니다.")
                     OutlinedButton(onClick = {
                         try { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + context.packageName))) } catch (_: Exception) { }
-                    }) { Text("배터리 설정 열기") }
+                    }) { Text("앱 정보 열기") }
                 }
             }
             ToggleRow("받았을 때 알림", "앱을 보고 있지 않을 때 받은 항목을 알려 줍니다.", notifications) { notifications = it; s.notifications = it }
-            ToggleRow("클립보드 기록 저장", "텍스트와 이미지를 각각 최근 50개까지 이 기기에 보관합니다.", history) { history = it; s.saveHistory = it }
         }
+
+        SectionCard("화면") {
+            Text("화면 모드", style = MaterialTheme.typography.bodyLarge)
+            val modes = listOf("system" to "시스템 설정", "light" to "밝게", "dark" to "어둡게")
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                modes.forEachIndexed { i, (key, label) ->
+                    SegmentedButton(
+                        selected = theme == key,
+                        onClick = { s.themeMode = key; app.themeMode.value = key },
+                        shape = SegmentedButtonDefaults.itemShape(i, modes.size),
+                    ) { Text(label) }
+                }
+            }
+        }
+
+        SectionCard("클립보드 기록") {
+            ToggleRow("클립보드 기록 저장", "주고받은 텍스트와 이미지를 이 기기에 보관합니다. 고정한 항목은 개수와 상관없이 남습니다.", history) { history = it; s.saveHistory = it }
+            LimitRow("텍스트", s.historyTexts) { s.historyTexts = it; app.history.enforce() }
+            LimitRow("이미지", s.historyImages) { s.historyImages = it; app.history.enforce() }
+        }
+
         SectionCard("업데이트") {
             Text("현재 버전 ${BuildConfig.VERSION_NAME}")
             ToggleRow("앱을 열 때 업데이트 확인", "새 버전이 나오면 홈 화면에 알려 줍니다.", updates) { updates = it; s.checkUpdates = it }
@@ -99,6 +171,11 @@ fun SettingsScreen(app: App, toast: (String) -> Unit) {
                 }) { Text("적용") }
                 TextButton(onClick = { server = Group.DEFAULT_SERVER }) { Text("기본값") }
             }
+            Muted("전송이 느리거나 안 될 때 진단 기록(보내고 받은 시간과 크기, 오류)을 공유할 수 있습니다. 내용 자체는 들어 있지 않습니다.")
+            OutlinedButton(onClick = {
+                val send = Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, app.readLog().ifEmpty { "(기록 없음)" }) }
+                context.startActivity(Intent.createChooser(send, "진단 기록 공유"))
+            }) { Text("진단 기록 공유") }
         }
         SectionCard("정보") {
             Muted("ClipBridge는 PC, 폰, 태블릿 사이에서 클립보드를 주고받는 오픈소스 앱입니다. 전송 내용은 그룹 키로 종단간 암호화됩니다.")

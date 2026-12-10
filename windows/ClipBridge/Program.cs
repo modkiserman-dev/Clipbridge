@@ -30,6 +30,7 @@ static class Program
         {
             Updater.CleanupOld();
             ApplicationConfiguration.Initialize();
+            ApplyColorMode(Theme.Resolve(AppSettings.Load().ThemeMode));
             using var form = new MainForm(startHidden: args.Contains("--minimized"), justUpdated: updated);
             var listener = new Thread(() =>
             {
@@ -44,5 +45,12 @@ static class Program
             return 0;
         }
         finally { mutex.ReleaseMutex(); }
+    }
+
+    /// <summary>Lets standard controls (scroll bars, menus, text boxes) follow the app's light or dark palette.</summary>
+    public static void ApplyColorMode(bool dark)
+    {
+        try { Application.SetColorMode(dark ? SystemColorMode.Dark : SystemColorMode.Classic); }
+        catch (Exception e) { AppPaths.WriteLog("화면 모드 설정 실패: " + e.Message); }
     }
 }

@@ -31,7 +31,9 @@ fun HomeScreen(app: App, toast: (String) -> Unit, navigate: (Page) -> Unit) {
     val update by app.update.collectAsState()
     val members = remember(revision) { app.state.memberList }
     val uri = LocalUriHandler.current
-    var sending by remember { mutableStateOf(false) }
+    val sendStatus by app.sendStatus.collectAsState()
+    var showAdd by remember { mutableStateOf(false) }
+    var showJoin by remember { mutableStateOf(false) }
 
     ScreenColumn {
         update?.let { r ->
@@ -55,29 +57,22 @@ fun HomeScreen(app: App, toast: (String) -> Unit, navigate: (Page) -> Unit) {
             }
             if (status.status == SyncStatus.Offline) Muted(status.text)
             Muted("이 기기: ${app.state.displayName} · 연결된 기기 ${members.size}대")
+            Text(sendStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
 
         if (members.isEmpty()) SectionCard("기기를 연결해 보세요") {
             Muted("다른 기기(PC, 태블릿, 폰)의 ClipBridge에서 ‘기기 추가’를 누르면 4자리 코드가 나옵니다. 그 코드를 이 기기에 입력하거나, 이 기기에서 코드를 만들어 상대에게 입력하세요.")
-            Button(onClick = { navigate(Page.Devices) }) { Text("기기 연결하기") }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { showJoin = true }) { Text("코드 입력") }
+                OutlinedButton(onClick = { showAdd = true }) { Text("기기 추가") }
+            }
         }
 
-        SectionCard("보내기") {
-            Muted("스크린샷이나 사진에서 공유 → ‘ClipBridge로 보내기’를 누르면 연결된 모든 기기로 바로 갑니다. 복사해 둔 내용은 아래 버튼으로 보낼 수 있습니다.")
-            Button(enabled = !sending, onClick = {
-                sending = true
-                scope.launch {
-                    try {
-                        val content = app.clipboard.read()
-                        if (content == null) toast("클립보드에 텍스트나 이미지가 없습니다.")
-                        else {
-                            val clip = app.sync.send(content.first, content.second)
-                            if (app.settings.saveHistory) app.history.add(clip, "이 기기")
-                            toast(if (members.isEmpty()) "보냈지만 연결된 기기가 아직 없습니다." else "보냈습니다.")
-                        }
-                    } catch (e: Exception) { toast("보내지 못했습니다: ${e.message}") } finally { sending = false }
-                }
-            }) { Text(if (sending) "보내는 중…" else "현재 클립보드 보내기") }
+        SectionCard("주고받는 방법") {
+            Muted("다른 기기에서 복사하면 이 기기 클립보드에 바로 들어옵니다. 이 기기에서 보낼 때는 다음 중 편한 방법을 쓰세요.")
+            Muted("• 스크린샷: 설정에서 ‘새 스크린샷 자동 보내기’를 켜면 찍는 즉시 보냅니다.")
+            Muted("• 복사한 텍스트·이미지: ClipBridge를 열면 바로 보냅니다. 알림창의 ‘클립보드 보내기’ 버튼이나, 글자를 선택했을 때 나오는 메뉴의 ‘ClipBridge로 보내기’도 됩니다.")
+            Muted("• 사진·파일 앱: 공유 → ClipBridge로 보내기")
         }
 
         SectionCard("최근 항목") {
@@ -97,4 +92,6 @@ fun HomeScreen(app: App, toast: (String) -> Unit, navigate: (Page) -> Unit) {
             }
         }
     }
+    if (showAdd) AddDeviceDialog(app) { showAdd = false }
+    if (showJoin) JoinDialog(app, toast) { showJoin = false }
 }

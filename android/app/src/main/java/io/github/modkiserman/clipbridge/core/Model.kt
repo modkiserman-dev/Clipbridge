@@ -109,17 +109,48 @@ object Protocol {
     /** Checks clip content before it is shown or put on the clipboard. */
     fun validateContent(mime: String, raw: ByteArray) {
         require(raw.isNotEmpty() && raw.size <= MAX_DATA) { "크기가 올바르지 않습니다. 최대 14 MiB입니다." }
-        when (mime) {
-            "text/plain" -> Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(raw))
-            "image/png" -> {
-                val sig = byteArrayOf(137.toByte(), 80, 78, 71, 13, 10, 26, 10)
-                require(raw.size >= 24 && raw.copyOf(8).contentEquals(sig)) { "PNG 파일이 아닙니다." }
-                val w = java.nio.ByteBuffer.wrap(raw, 16, 4).int.toLong()
-                val h = java.nio.ByteBuffer.wrap(raw, 20, 4).int.toLong()
-                require(w > 0 && h > 0 && w * h <= MAX_PIXELS) { "이미지 해상도가 너무 큽니다." }
-            }
-            else -> throw IllegalArgumentException("PNG 이미지와 텍스트만 지원합니다.")
+        val (w, h) = when (mime) {
+            "text/plain" -> { Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(raw)); return }
+            "image/png" -> pngSize(raw)
+            "image/jpeg" -> jpegSize(raw)
+            else -> throw IllegalArgumentException("PNG·JPEG 이미지와 텍스트만 지원합니다.")
         }
+        require(w > 0 && h > 0 && w.toLong() * h <= MAX_PIXELS) { "이미지 해상도가 너무 큽니다." }
+    }
+
+    fun isImage(mime: String) = mime == "image/png" || mime == "image/jpeg"
+
+    /** Recognizes PNG and JPEG data by their signatures. */
+    fun imageMime(raw: ByteArray): String? = when {
+        raw.size > 8 && raw[0] == 137.toByte() && raw[1] == 80.toByte() && raw[2] == 78.toByte() && raw[3] == 71.toByte() -> "image/png"
+        raw.size > 3 && raw[0] == 0xFF.toByte() && raw[1] == 0xD8.toByte() && raw[2] == 0xFF.toByte() -> "image/jpeg"
+        else -> null
+    }
+
+    private fun pngSize(raw: ByteArray): Pair<Int, Int> {
+        val sig = byteArrayOf(137.toByte(), 80, 78, 71, 13, 10, 26, 10)
+        require(raw.size >= 24 && raw.copyOf(8).contentEquals(sig)) { "PNG 파일이 아닙니다." }
+        return java.nio.ByteBuffer.wrap(raw, 16, 4).int to java.nio.ByteBuffer.wrap(raw, 20, 4).int
+    }
+
+    /** Reads the frame size from the first SOF marker of a JPEG. */
+    fun jpegSize(raw: ByteArray): Pair<Int, Int> {
+        fun u(i: Int) = raw[i].toInt() and 0xFF
+        require(raw.size >= 4 && u(0) == 0xFF && u(1) == 0xD8) { "JPEG 파일이 아닙니다." }
+        var i = 2
+        while (i + 3 < raw.size) {
+            if (u(i) != 0xFF) { i++; continue }
+            val marker = u(i + 1)
+            if (marker == 0xFF) { i++; continue }
+            if (marker == 0xD8 || marker == 0x01 || marker in 0xD0..0xD7) { i += 2; continue }
+            if (marker == 0xD9 || marker == 0xDA) break
+            val length = (u(i + 2) shl 8) or u(i + 3)
+            if (length < 2) break
+            val sof = marker in 0xC0..0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC
+            if (sof && i + 8 < raw.size) return ((u(i + 7) shl 8) or u(i + 8)) to ((u(i + 5) shl 8) or u(i + 6))
+            i += 2 + length
+        }
+        throw IllegalArgumentException("JPEG 크기를 읽지 못했습니다.")
     }
 }
 
@@ -127,6 +158,6 @@ data class Member(val name: String, val platform: String, val pub: String?, val 
 
 /** Clip content after decryption. */
 class Clip(val id: String, val from: String, val fromName: String, val time: Long, val mime: String, val data: ByteArray) {
-    val isImage get() = mime == "image/png"
+    val isImage get() = Protocol.isImage(mime)
     fun text() = String(data, Charsets.UTF_8)
 }

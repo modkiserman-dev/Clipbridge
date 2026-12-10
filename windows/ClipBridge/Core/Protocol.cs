@@ -138,11 +138,47 @@ public static class Protocol
     {
         if (raw.Length == 0 || raw.Length > MaxData) throw new InvalidDataException("크기가 올바르지 않습니다. 최대 14 MiB입니다.");
         if (mime == "text/plain") { _ = new UTF8Encoding(false, true).GetString(raw); return; }
-        if (mime != "image/png") throw new InvalidDataException("PNG 이미지와 텍스트만 지원합니다.");
-        if (raw.Length < 24 || !raw.AsSpan(0, 8).SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 })) throw new InvalidDataException("PNG 파일이 아닙니다.");
-        int w = System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(raw.AsSpan(16, 4));
-        int h = System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(raw.AsSpan(20, 4));
+        var (w, h) = mime switch
+        {
+            "image/png" => PngSize(raw),
+            "image/jpeg" => JpegSize(raw),
+            _ => throw new InvalidDataException("PNG·JPEG 이미지와 텍스트만 지원합니다."),
+        };
         if (w <= 0 || h <= 0 || (long)w * h > MaxPixels) throw new InvalidDataException("이미지 해상도가 너무 큽니다.");
+    }
+
+    public static bool IsImage(string mime) => mime is "image/png" or "image/jpeg";
+
+    /// <summary>Recognizes PNG and JPEG data by their signatures.</summary>
+    public static string? ImageMime(byte[] raw) =>
+        raw.Length > 8 && raw[0] == 137 && raw[1] == 80 && raw[2] == 78 && raw[3] == 71 ? "image/png" :
+        raw.Length > 3 && raw[0] == 0xFF && raw[1] == 0xD8 && raw[2] == 0xFF ? "image/jpeg" : null;
+
+    static (int, int) PngSize(byte[] raw)
+    {
+        if (raw.Length < 24 || !raw.AsSpan(0, 8).SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 })) throw new InvalidDataException("PNG 파일이 아닙니다.");
+        return (System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(raw.AsSpan(16, 4)), System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(raw.AsSpan(20, 4)));
+    }
+
+    /// <summary>Reads the frame size from the first SOF marker of a JPEG.</summary>
+    public static (int Width, int Height) JpegSize(byte[] raw)
+    {
+        if (raw.Length < 4 || raw[0] != 0xFF || raw[1] != 0xD8) throw new InvalidDataException("JPEG 파일이 아닙니다.");
+        int i = 2;
+        while (i + 3 < raw.Length)
+        {
+            if (raw[i] != 0xFF) { i++; continue; }
+            byte marker = raw[i + 1];
+            if (marker == 0xFF) { i++; continue; }
+            if (marker == 0xD8 || marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7)) { i += 2; continue; }
+            if (marker == 0xD9 || marker == 0xDA) break;
+            int length = (raw[i + 2] << 8) | raw[i + 3];
+            if (length < 2) break;
+            bool sof = marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC;
+            if (sof && i + 8 < raw.Length) return ((raw[i + 7] << 8) | raw[i + 8], (raw[i + 5] << 8) | raw[i + 6]);
+            i += 2 + length;
+        }
+        throw new InvalidDataException("JPEG 크기를 읽지 못했습니다.");
     }
 }
 

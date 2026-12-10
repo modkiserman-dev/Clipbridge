@@ -6,9 +6,9 @@ class AddDeviceDialog : Form
     readonly MainForm shell;
     readonly Label code = new() { AutoSize = true, Font = new Font("Consolas", 40f, FontStyle.Bold), ForeColor = Theme.Accent, Margin = new Padding(0, 8, 0, 4) };
     readonly Label remaining = new() { AutoSize = true, ForeColor = Theme.Muted };
-    readonly Label info = new() { AutoSize = true, MaximumSize = new Size(440, 0), Margin = new Padding(0, 10, 0, 0) };
+    readonly Label info = new() { AutoSize = true, MaximumSize = new Size(440, 0), Margin = new Padding(0, 10, 0, 0), ForeColor = Theme.Text };
     readonly Panel requestPanel = new() { AutoSize = true, Visible = false, Margin = new Padding(0, 14, 0, 0), BackColor = Theme.AccentSoft, Padding = new Padding(14) };
-    readonly Label requestText = new() { AutoSize = true, MaximumSize = new Size(410, 0) };
+    readonly Label requestText = new() { AutoSize = true, MaximumSize = new Size(410, 0), ForeColor = Theme.Text };
     readonly Label sasLabel = new() { AutoSize = true, Font = new Font("Consolas", 28f, FontStyle.Bold), ForeColor = Theme.Text, Margin = new Padding(0, 6, 0, 6) };
     readonly FlatButton allow = new("허용", primary: true);
     readonly FlatButton deny = new("거부");
@@ -28,13 +28,13 @@ class AddDeviceDialog : Form
         ShowInTaskbar = false;
         AutoSize = true;
         AutoSizeMode = AutoSizeMode.GrowAndShrink;
-        BackColor = Theme.Surface;
+        Theme.Style(this);
         Font = Theme.Body;
         Padding = new Padding(24);
 
         var layout = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false, Dock = DockStyle.Fill };
         layout.Controls.Add(new Label { Text = "연결할 기기에서 이 코드를 입력하세요", Font = Theme.Subtitle, AutoSize = true });
-        layout.Controls.Add(new Label { Text = "폰·태블릿: ClipBridge 앱 → 메뉴(≡) → 기기 → 코드 입력\nPC: ClipBridge → 기기 → 다른 기기의 코드 입력", AutoSize = true, ForeColor = Theme.Muted, Margin = new Padding(0, 6, 0, 0) });
+        layout.Controls.Add(new Label { Text = "폰·태블릿: ClipBridge 앱 → 홈 또는 설정 → 코드 입력\nPC: ClipBridge → 설정 → 다른 기기의 코드 입력", AutoSize = true, ForeColor = Theme.Muted, Margin = new Padding(0, 6, 0, 0) });
         code.Text = "····";
         layout.Controls.Add(code);
         layout.Controls.Add(remaining);
@@ -128,10 +128,10 @@ class AddDeviceDialog : Form
 class JoinDialog : Form
 {
     readonly MainForm shell;
-    readonly TextBox codeBox = new() { Font = new Font("Consolas", 24f, FontStyle.Bold), Width = 160, MaxLength = 6, CharacterCasing = CharacterCasing.Upper, TextAlign = HorizontalAlignment.Center };
-    readonly TextBox serverBox = new() { Width = 300 };
-    readonly Label message = new() { AutoSize = true, MaximumSize = new Size(420, 0), Margin = new Padding(0, 12, 0, 0) };
-    readonly Label sas = new() { AutoSize = true, Font = new Font("Consolas", 28f, FontStyle.Bold), Visible = false };
+    readonly TextBox codeBox = new() { Font = new Font("Consolas", 24f, FontStyle.Bold), Width = 160, MaxLength = 6, CharacterCasing = CharacterCasing.Upper, TextAlign = HorizontalAlignment.Center, BackColor = Theme.Background, ForeColor = Theme.Text };
+    readonly TextBox serverBox = new() { Width = 300, BackColor = Theme.Background, ForeColor = Theme.Text };
+    readonly Label message = new() { AutoSize = true, MaximumSize = new Size(420, 0), Margin = new Padding(0, 12, 0, 0), ForeColor = Theme.Text };
+    readonly Label sas = new() { AutoSize = true, Font = new Font("Consolas", 28f, FontStyle.Bold), Visible = false, ForeColor = Theme.Text };
     readonly FlatButton connect = new("연결", primary: true);
     readonly CancellationTokenSource cancel = new();
 
@@ -146,7 +146,7 @@ class JoinDialog : Form
         ShowInTaskbar = false;
         AutoSize = true;
         AutoSizeMode = AutoSizeMode.GrowAndShrink;
-        BackColor = Theme.Surface;
+        Theme.Style(this);
         Font = Theme.Body;
         Padding = new Padding(24);
 
@@ -154,7 +154,7 @@ class JoinDialog : Form
         layout.Controls.Add(new Label { Text = "상대 기기의 ‘기기 추가’ 화면에 보이는 4자리 코드", Font = Theme.Subtitle, AutoSize = true });
         layout.Controls.Add(new Label { Text = "연결하면 이 PC는 상대 기기의 그룹으로 옮겨 갑니다.", AutoSize = true, ForeColor = Theme.Muted, Margin = new Padding(0, 4, 0, 10) });
         layout.Controls.Add(codeBox);
-        var advanced = new LinkLabel { Text = "고급: 중계 서버 주소", AutoSize = true, Margin = new Padding(0, 12, 0, 0) };
+        var advanced = new LinkLabel { Text = "고급: 중계 서버 주소", AutoSize = true, Margin = new Padding(0, 12, 0, 0), LinkColor = Theme.Accent, ActiveLinkColor = Theme.Accent };
         serverBox.Text = Group.DefaultServer;
         serverBox.Visible = false;
         advanced.LinkClicked += (_, _) => serverBox.Visible = !serverBox.Visible;

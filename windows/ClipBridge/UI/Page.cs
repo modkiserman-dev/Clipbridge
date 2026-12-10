@@ -63,4 +63,19 @@ class Page : UserControl
     }
 
     public virtual void OnShown() { }
+
+    readonly List<Action> unwatch = new();
+
+    /// <summary>Subscribes to an app event for as long as this page exists (pages are rebuilt when the theme changes).</summary>
+    protected void Watch(Action<Action> add, Action<Action> remove, Action handler)
+    {
+        add(handler);
+        unwatch.Add(() => remove(handler));
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) { foreach (var u in unwatch) u(); unwatch.Clear(); }
+        base.Dispose(disposing);
+    }
 }

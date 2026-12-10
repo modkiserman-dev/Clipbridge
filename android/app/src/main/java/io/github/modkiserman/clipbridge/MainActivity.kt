@@ -24,13 +24,34 @@ import kotlinx.coroutines.launch
 
 enum class Page(val title: String, val icon: ImageVector) {
     Home("홈", Icons.Filled.Home),
-    Devices("기기", Icons.Filled.Devices),
     History("클립보드 기록", Icons.Filled.History),
     Settings("설정", Icons.Filled.Settings),
 }
 
 class MainActivity : ComponentActivity() {
     private var page = mutableStateOf(Page.Home)
+    private val clipListener = android.content.ClipboardManager.OnPrimaryClipChangedListener { capture() }
+
+    /** Android only lets the app in front read the clipboard, so new copies are sent whenever ClipBridge is in front. */
+    private fun capture() {
+        val app = App.of(this)
+        app.scope.launch { app.captureClipboard(manual = false) }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) capture()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        App.of(this).clipboard.addListener(clipListener)
+    }
+
+    override fun onPause() {
+        App.of(this).clipboard.removeListener(clipListener)
+        super.onPause()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -45,7 +66,7 @@ class MainActivity : ComponentActivity() {
         }
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
-        setContent { ClipBridgeTheme { Shell(app, page) } }
+        setContent { ClipBridgeTheme(app) { Shell(app, page) } }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -54,7 +75,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handle(intent: Intent?) {
-        intent?.getStringExtra(EXTRA_PAGE)?.let { p -> Page.entries.firstOrNull { it.name.equals(p, true) }?.let { page.value = it } }
+        intent?.getStringExtra(EXTRA_PAGE)?.let { p -> (Page.entries.firstOrNull { it.name.equals(p, true) } ?: Page.Settings.takeIf { p.equals("devices", true) })?.let { page.value = it } }
     }
 
     companion object { const val EXTRA_PAGE = "page" }
@@ -103,7 +124,6 @@ fun Shell(app: App, page: MutableState<Page>) {
             Box(Modifier.padding(padding).fillMaxSize()) {
                 when (page.value) {
                     Page.Home -> HomeScreen(app, toast) { page.value = it }
-                    Page.Devices -> DevicesScreen(app, toast)
                     Page.History -> HistoryScreen(app, toast)
                     Page.Settings -> SettingsScreen(app, toast)
                 }

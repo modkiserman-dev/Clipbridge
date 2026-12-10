@@ -9,7 +9,7 @@ public static class WindowsClipboard
     [DllImport("user32.dll")] static extern uint GetClipboardSequenceNumber();
     public static uint Sequence => GetClipboardSequenceNumber();
 
-    /// <summary>Puts text or a PNG on the clipboard (as PNG and bitmap so every app can paste it). Retries while another app holds it.</summary>
+    /// <summary>Puts text or an image on the clipboard (as PNG and bitmap so every app can paste it). Retries while another app holds it.</summary>
     public static async Task Write(string mime, byte[] data)
     {
         for (int attempt = 0; ; attempt++)
@@ -21,9 +21,16 @@ public static class WindowsClipboard
                 {
                     using var input = new MemoryStream(data);
                     using var bitmap = new Bitmap(input);
+                    byte[] png = data;
+                    if (mime != "image/png")
+                    {
+                        using var converted = new MemoryStream();
+                        bitmap.Save(converted, ImageFormat.Png);
+                        png = converted.ToArray();
+                    }
                     var obj = new DataObject();
                     obj.SetData(DataFormats.Bitmap, true, bitmap);
-                    obj.SetData("PNG", false, new MemoryStream(data));
+                    obj.SetData("PNG", false, new MemoryStream(png));
                     Clipboard.SetDataObject(obj, true, 3, 80);
                 }
                 return;

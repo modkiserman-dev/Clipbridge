@@ -6,10 +6,9 @@ class HomePage : Page
     readonly Label dot = new() { Text = "●", AutoSize = true, Font = new Font(Theme.FontName, 14f), Margin = new Padding(0, 0, 4, 0) };
     readonly Label status = new() { AutoSize = true, Font = Theme.Subtitle, ForeColor = Theme.Text, Margin = new Padding(0, 3, 0, 0) };
     readonly Label summary;
+    readonly Label sendStatus;
     readonly Card startCard;
-    readonly CheckBox autoSend = new() { Text = "PC에서 복사할 때마다 자동으로 보내기", AutoSize = true, Font = Theme.Body, Margin = new Padding(0, 10, 0, 0) };
-    readonly Label sendResult;
-    readonly PictureBox preview = new() { SizeMode = PictureBoxSizeMode.Zoom, Size = new Size(360, 200), Visible = false, Margin = new Padding(0, 4, 0, 8), BackColor = Theme.Background };
+    readonly PictureBox preview = new() { SizeMode = PictureBoxSizeMode.Zoom, Size = new Size(360, 200), Visible = false, Margin = new Padding(0, 4, 0, 8), BackColor = Theme.Surface };
     readonly Label latestText;
     readonly Label latestMeta;
     readonly FlatButton copyLatest = new("다시 복사") { Visible = false };
@@ -22,29 +21,21 @@ class HomePage : Page
         statusBody.Controls.Add(Row(dot, status));
         summary = Caption("", Theme.Body, Theme.Muted);
         statusBody.Controls.Add(summary);
+        sendStatus = Caption("", Theme.Small, Theme.Muted);
+        statusBody.Controls.Add(sendStatus);
         Column.Controls.Add(statusCard);
 
         var (start, startBody) = NewCard("기기를 연결해 보세요");
         startCard = start;
-        startBody.Controls.Add(Caption("폰·태블릿에 ClipBridge 앱을 설치한 뒤, 이 PC에서 ‘기기 추가’를 누르고 앱에 4자리 코드를 입력하면 연결됩니다.", Theme.Body, Theme.Muted));
+        startBody.Controls.Add(Caption("폰·태블릿에 ClipBridge 앱을 설치한 뒤, ‘기기 추가’를 눌러 나온 4자리 코드를 앱에 입력하면 연결됩니다. 연결되면 어느 기기에서 복사하든 다른 기기로 바로 갑니다.", Theme.Body, Theme.Muted));
         var add = new FlatButton("기기 추가", primary: true);
         add.Click += (_, _) => shell.ShowAddDevice();
+        var join = new FlatButton("다른 기기의 코드 입력");
+        join.Click += (_, _) => shell.ShowJoin();
         var app = new FlatButton("Android 앱 받기");
-        app.Click += (_, _) => shell.Navigate("devices");
-        startBody.Controls.Add(Row(add, app));
+        app.Click += (_, _) => MainForm.OpenUrl(Updater.ReleasesPage);
+        startBody.Controls.Add(Row(add, join, app));
         Column.Controls.Add(startCard);
-
-        var (sendCard, sendBody) = NewCard("보내기");
-        sendBody.Controls.Add(Caption("PC 클립보드의 텍스트나 이미지를 연결된 모든 기기로 보냅니다. 폰에서는 스크린샷 → 공유 → ClipBridge를 누르면 이 PC로 옵니다.", Theme.Body, Theme.Muted));
-        var send = new FlatButton("현재 클립보드 보내기", primary: true);
-        send.Click += async (_, _) => await shell.SendClipboard();
-        sendBody.Controls.Add(Row(send));
-        autoSend.Checked = shell.Settings.AutoSendPcClipboard;
-        autoSend.CheckedChanged += (_, _) => { shell.Settings.AutoSendPcClipboard = autoSend.Checked; shell.Settings.Save(); };
-        sendBody.Controls.Add(autoSend);
-        sendResult = Caption("", Theme.Small, Theme.Muted);
-        sendBody.Controls.Add(sendResult);
-        Column.Controls.Add(sendCard);
 
         var (latestCard, latestBody) = NewCard("최근 항목");
         latestMeta = Caption("", Theme.Small, Theme.Muted);
@@ -58,18 +49,18 @@ class HomePage : Page
         latestBody.Controls.Add(Row(copyLatest, all));
         Column.Controls.Add(latestCard);
 
-        shell.Sync.StatusChanged += () => shell.OnUi(RefreshStatus);
-        shell.Sync.State.Changed += () => shell.OnUi(RefreshStatus);
-        shell.LatestChanged += () => shell.OnUi(ShowLatest);
+        Watch(h => shell.Sync.StatusChanged += h, h => shell.Sync.StatusChanged -= h, () => shell.OnUi(RefreshStatus));
+        Watch(h => shell.Sync.State.Changed += h, h => shell.Sync.State.Changed -= h, () => shell.OnUi(RefreshStatus));
+        Watch(h => shell.LatestChanged += h, h => shell.LatestChanged -= h, () => shell.OnUi(ShowLatest));
+        Watch(h => shell.SendStatusChanged += h, h => shell.SendStatusChanged -= h, () => shell.OnUi(() => sendStatus.Text = shell.SendStatus));
+        sendStatus.Text = shell.SendStatus;
         RefreshStatus();
         ShowLatest();
     }
 
-    public void SetSendResult(string text) => sendResult.Text = text;
-    public void SetAutoSend(bool value) => autoSend.Checked = value;
-
     public void RefreshStatus()
     {
+        if (IsDisposed) return;
         var sync = shell.Sync;
         dot.ForeColor = sync.Status switch { SyncState.Online => Theme.Online, SyncState.Connecting => Theme.Warning, _ => Theme.Danger };
         status.Text = sync.Status switch { SyncState.Online => "연결됨", SyncState.Connecting => "연결 중…", _ => "오프라인" };
@@ -81,6 +72,7 @@ class HomePage : Page
 
     void ShowLatest()
     {
+        if (IsDisposed) return;
         latest = shell.Latest;
         var old = preview.Image;
         preview.Image = null;

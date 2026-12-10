@@ -89,6 +89,28 @@ class ProtocolTest {
         }
     }
 
+    @Test fun jpegSizeAndType() {
+        val jpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 0, 4, 1, 2,
+            0xFF.toByte(), 0xC0.toByte(), 0, 17, 8, 0, 40, 0, 64, 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1, 0xFF.toByte(), 0xD9.toByte())
+        assertEquals(64 to 40, Protocol.jpegSize(jpeg))
+        assertEquals("image/jpeg", Protocol.imageMime(jpeg))
+        Protocol.validateContent("image/jpeg", jpeg)
+        assertThrows(IllegalArgumentException::class.java) { Protocol.validateContent("image/gif", jpeg) }
+        assertThrows(IllegalArgumentException::class.java) { Protocol.validateContent("image/jpeg", "not a jpeg".toByteArray()) }
+    }
+
+    @Test fun historyLimitCanBeLowered() {
+        val h = History(Files.createTempDirectory("limit").toFile())
+        repeat(20) { h.add(Clip(java.util.UUID.randomUUID().toString(), "x", "기기", 0, "text/plain", "t $it".toByteArray())) }
+        h.togglePin(h.items(HistoryKind.Text).last().id)
+        h.limit = { if (it == HistoryKind.Text) 5 else 50 }
+        h.enforce()
+        assertEquals(5, h.items(HistoryKind.Text).count { !it.pinned })
+        assertTrue(h.items(HistoryKind.Text).any { it.pinned })
+        h.limit = { 0 }
+        assertNull(h.add(Clip(java.util.UUID.randomUUID().toString(), "x", "기기", 0, "text/plain", "none".toByteArray())))
+    }
+
     @Test fun historyKeepsFiftyPerKind() {
         val dir = Files.createTempDirectory("history").toFile()
         val h = History(dir)

@@ -137,8 +137,10 @@ public sealed class Sync : IAsyncDisposable
         if (m.Blob == true)
         {
             if (ev.AttachmentUrl == null) return null;
+            var watch = System.Diagnostics.Stopwatch.StartNew();
             byte[] packet = await relay.Download(group.Server, ev.AttachmentUrl, Protocol.MaxData + 64, cancellation);
             data = Crypto.Open(group.EncKey, packet, Protocol.BlobAad(m.Id));
+            AppPaths.WriteLog($"받음: {m.Mime} {packet.Length / 1024} KB, 내려받기 {watch.ElapsedMilliseconds} ms, 보낸 뒤 {Math.Max(0, Crypto.Now - m.Time) / 1000.0:0.0}초");
         }
         else data = Encoding.UTF8.GetBytes(m.Text ?? "");
         if (data.Length != m.Size || Crypto.Sha(data) != m.Sha) throw new CryptographicException("수신한 내용의 무결성 검사에 실패했습니다.");
@@ -170,11 +172,11 @@ public sealed class Sync : IAsyncDisposable
     }
 
     /// <summary>Encrypts and sends a clip to every device in the group.</summary>
-    public async Task<Clip> Send(string mime, byte[] data, CancellationToken cancellation = default)
+    public async Task<Clip> Send(string mime, byte[] data, CancellationToken cancellation = default, string? id = null)
     {
         Protocol.ValidateContent(mime, data);
         var g = State.Group;
-        string id = Guid.NewGuid().ToString();
+        id ??= Guid.NewGuid().ToString();
         bool inline = mime == "text/plain" && data.Length <= Protocol.MaxInlineText;
         var m = new Message
         {
@@ -183,7 +185,9 @@ public sealed class Sync : IAsyncDisposable
         };
         byte[]? blob = inline ? null : Crypto.Seal(g.EncKey, data, Protocol.BlobAad(id));
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellation, lifetime.Token);
+        var watch = System.Diagnostics.Stopwatch.StartNew();
         await relay.Publish(g.Server, g.Topic, Protocol.Encode(m, g.EncKey, Protocol.MsgAad), blob, linked.Token);
+        AppPaths.WriteLog($"보냄: {mime} {(blob?.Length ?? data.Length) / 1024} KB, 올리기 {watch.ElapsedMilliseconds} ms");
         return new Clip(id, State.DeviceId, State.Name, m.Time, mime, data);
     }
 
