@@ -43,13 +43,15 @@ public sealed class History
         HistoryItem item;
         lock (sync)
         {
+            // Strictly increasing times keep the order stable even for items added in the same millisecond.
+            long time = Math.Max(Crypto.Now, items.Count == 0 ? 0 : items.Max(i => i.Time) + 1);
             if (clip.Mime == "text/plain")
             {
                 string text = Encoding.UTF8.GetString(raw);
                 if (string.IsNullOrWhiteSpace(text) || text.Length > MaxTextLength) return null;
                 var same = items.FirstOrDefault(i => i.Kind == HistoryKind.Text && i.Text == text);
                 if (same != null) items.Remove(same);
-                item = new HistoryItem(clip.Id, HistoryKind.Text, Crypto.Now, origin, text, null, same?.Pinned ?? false);
+                item = new HistoryItem(clip.Id, HistoryKind.Text, time, origin, text, null, same?.Pinned ?? false);
             }
             else
             {
@@ -57,7 +59,7 @@ public sealed class History
                 var same = items.FirstOrDefault(i => i.Kind == HistoryKind.Image && i.File == name);
                 if (same != null) items.Remove(same);
                 else System.IO.File.WriteAllBytes(Path.Combine(dir, name), raw);
-                item = new HistoryItem(clip.Id, HistoryKind.Image, Crypto.Now, origin, null, name, same?.Pinned ?? false);
+                item = new HistoryItem(clip.Id, HistoryKind.Image, time, origin, null, name, same?.Pinned ?? false);
             }
             items.Add(item);
             Trim(item.Kind);

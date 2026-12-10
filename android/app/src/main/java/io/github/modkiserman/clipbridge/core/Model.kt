@@ -1,0 +1,132 @@
+package io.github.modkiserman.clipbridge.core
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Group membership secret. Everything else is derived from [root]. */
+data class Group(val server: String, val root: String) {
+    val topic: String get() = "cb1-" + Crypto.b64(Crypto.hkdf(Crypto.fromB64(root), "ClipBridge/v1/topic").copyOf(24))
+    val encKey: ByteArray get() = Crypto.hkdf(Crypto.fromB64(root), "ClipBridge/v1/enc")
+
+    fun toJson(): JSONObject = JSONObject().put("v", 1).put("server", server).put("root", root)
+
+    fun validate(): Group {
+        require(Crypto.fromB64(root).size == 32) { "그룹 정보가 올바르지 않습니다." }
+        checkServer(server)
+        return this
+    }
+
+    companion object {
+        const val DEFAULT_SERVER = "https://ntfy.sh"
+        fun create(server: String = DEFAULT_SERVER) = Group(server, Crypto.b64(Crypto.random(32)))
+        fun fromJson(o: JSONObject): Group {
+            require(o.optInt("v") == 1) { "지원하지 않는 그룹 형식입니다." }
+            return Group(o.getString("server"), o.getString("root")).validate()
+        }
+
+        fun checkServer(input: String): String {
+            val uri = java.net.URI(input.trim().trimEnd('/'))
+            require(uri.scheme == "https" && uri.host != null && uri.userInfo == null && uri.query == null && uri.fragment == null && (uri.path.isNullOrEmpty() || uri.path == "/")) {
+                "서버 주소는 https://로 시작하는 주소여야 합니다."
+            }
+            return "https://" + uri.host + if (uri.port != -1 && uri.port != 443) ":" + uri.port else ""
+        }
+    }
+}
+
+/** A message on the group or pairing topic (camelCase JSON, unused fields omitted). */
+data class Message(
+    val type: String,
+    val id: String? = null,
+    val from: String? = null,
+    val name: String? = null,
+    val platform: String? = null,
+    val pub: String? = null,
+    val time: Long = 0,
+    val mime: String? = null,
+    val size: Long = 0,
+    val sha: String? = null,
+    val text: String? = null,
+    val blob: Boolean? = null,
+    val eph: String? = null,
+    val keys: Map<String, String>? = null,
+    val removed: List<String>? = null,
+    val nonce: String? = null,
+    val box: String? = null,
+) {
+    fun toJson(): JSONObject {
+        val o = JSONObject().put("type", type)
+        id?.let { o.put("id", it) }
+        from?.let { o.put("from", it) }
+        name?.let { o.put("name", it) }
+        platform?.let { o.put("platform", it) }
+        pub?.let { o.put("pub", it) }
+        o.put("time", time)
+        mime?.let { o.put("mime", it) }
+        o.put("size", size)
+        sha?.let { o.put("sha", it) }
+        text?.let { o.put("text", it) }
+        blob?.let { o.put("blob", it) }
+        eph?.let { o.put("eph", it) }
+        keys?.let { k -> o.put("keys", JSONObject().also { j -> k.forEach { (a, b) -> j.put(a, b) } }) }
+        removed?.let { r -> o.put("removed", JSONArray().also { a -> r.forEach { a.put(it) } }) }
+        nonce?.let { o.put("nonce", it) }
+        box?.let { o.put("box", it) }
+        return o
+    }
+
+    companion object {
+        private fun JSONObject.str(key: String): String? = if (has(key) && !isNull(key)) getString(key) else null
+
+        fun fromJson(o: JSONObject) = Message(
+            type = o.optString("type"),
+            id = o.str("id"), from = o.str("from"), name = o.str("name"), platform = o.str("platform"), pub = o.str("pub"),
+            time = o.optLong("time"), mime = o.str("mime"), size = o.optLong("size"), sha = o.str("sha"), text = o.str("text"),
+            blob = if (o.has("blob") && !o.isNull("blob")) o.getBoolean("blob") else null,
+            eph = o.str("eph"),
+            keys = o.optJSONObject("keys")?.let { k -> k.keys().asSequence().associateWith { k.getString(it) } },
+            removed = o.optJSONArray("removed")?.let { a -> (0 until a.length()).map { a.getString(it) } },
+            nonce = o.str("nonce"), box = o.str("box"),
+        )
+    }
+}
+
+object Protocol {
+    const val MAX_DATA = 14 * 1024 * 1024
+    const val MAX_INLINE_TEXT = 2048
+    const val MAX_PIXELS = 50_000_000L
+    const val MSG_AAD = "ClipBridge/v1/msg"
+    const val PAIR_AAD = "ClipBridge/v1/pair"
+    fun blobAad(id: String) = "ClipBridge/v1/blob:$id"
+
+    fun encode(m: Message, key: ByteArray, aad: String): String = Crypto.b64(Crypto.seal(key, m.toJson().toString().toByteArray(), aad))
+
+    fun decode(text: String, key: ByteArray, aad: String): Message {
+        require(text.length <= 8192) { "메시지가 너무 큽니다." }
+        return Message.fromJson(JSONObject(String(Crypto.open(key, Crypto.fromB64(text.trim()), aad), Charsets.UTF_8)))
+    }
+
+    /** Checks clip content before it is shown or put on the clipboard. */
+    fun validateContent(mime: String, raw: ByteArray) {
+        require(raw.isNotEmpty() && raw.size <= MAX_DATA) { "크기가 올바르지 않습니다. 최대 14 MiB입니다." }
+        when (mime) {
+            "text/plain" -> Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(raw))
+            "image/png" -> {
+                val sig = byteArrayOf(137.toByte(), 80, 78, 71, 13, 10, 26, 10)
+                require(raw.size >= 24 && raw.copyOf(8).contentEquals(sig)) { "PNG 파일이 아닙니다." }
+                val w = java.nio.ByteBuffer.wrap(raw, 16, 4).int.toLong()
+                val h = java.nio.ByteBuffer.wrap(raw, 20, 4).int.toLong()
+                require(w > 0 && h > 0 && w * h <= MAX_PIXELS) { "이미지 해상도가 너무 큽니다." }
+            }
+            else -> throw IllegalArgumentException("PNG 이미지와 텍스트만 지원합니다.")
+        }
+    }
+}
+
+data class Member(val name: String, val platform: String, val pub: String?, val lastSeen: Long)
+
+/** Clip content after decryption. */
+class Clip(val id: String, val from: String, val fromName: String, val time: Long, val mime: String, val data: ByteArray) {
+    val isImage get() = mime == "image/png"
+    fun text() = String(data, Charsets.UTF_8)
+}

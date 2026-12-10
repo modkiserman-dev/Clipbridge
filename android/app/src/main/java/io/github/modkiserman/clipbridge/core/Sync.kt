@@ -1,0 +1,239 @@
+package io.github.modkiserman.clipbridge.core
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.util.UUID
+
+enum class SyncStatus { Connecting, Online, Offline }
+
+data class SyncState(val status: SyncStatus, val text: String)
+
+/** Keeps this device subscribed to its group, sends clips and applies group changes. */
+class Sync(private val relay: Relay, val state: DeviceState, private val platform: String = "android", private val log: (String) -> Unit = {}) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val seen = LinkedHashSet<String>()
+    private val startedAt = Crypto.now()
+    private var loop: Job? = null
+    private var round: Job? = null
+    @Volatile private var needHello = true
+    private val _status = MutableStateFlow(SyncState(SyncStatus.Connecting, "연결 중"))
+    val status: StateFlow<SyncState> = _status
+
+    /** A clip from another device; live = recent enough to put on the clipboard. */
+    var onReceived: (suspend (Clip, Boolean) -> Unit)? = null
+
+    private fun set(status: SyncStatus, text: String) {
+        if (_status.value.status != status || _status.value.text != text) {
+            _status.value = SyncState(status, text)
+            log(text)
+        }
+    }
+
+    val isRunning get() = loop?.isActive == true
+
+    fun start() {
+        if (loop?.isActive == true) return
+        loop = scope.launch { run() }
+    }
+
+    suspend fun stop() {
+        round?.cancel()
+        loop?.cancelAndJoin()
+        loop = null
+    }
+
+    private suspend fun run() {
+        var failures = 0
+        while (scope.isActive) {
+            val group = state.currentGroup
+            try {
+                set(SyncStatus.Connecting, if (failures == 0) "연결 중" else "다시 연결 중")
+                if (needHello) { needHello = false; try { sendHello() } catch (e: Exception) { needHello = true; throw e } }
+                val since = state.currentCursor ?: "12h"
+                val job = scope.async {
+                    relay.subscribe(group.server, group.topic, since) { ev ->
+                        if (_status.value.status != SyncStatus.Online) { failures = 0; set(SyncStatus.Online, "연결됨") }
+                        handle(group, ev)
+                    }
+                }
+                round = job
+                // An open stream only reports itself once data arrives; treat it as online after a moment.
+                val ended = withTimeoutOrNull(1500) { job.join(); true } ?: false
+                if (!ended) { failures = 0; set(SyncStatus.Online, "연결됨") }
+                try { job.await() } catch (e: CancellationException) {
+                    if (!scope.isActive) throw e
+                    continue // Group changed: resubscribe.
+                }
+                throw IOException("연결이 끊겼습니다.")
+            } catch (e: CancellationException) {
+                if (!scope.isActive || loop?.isCancelled == true) throw e
+            } catch (e: Exception) {
+                failures++
+                val wait = listOf(2, 5, 15, 30, 60)[minOf(failures - 1, 4)]
+                set(SyncStatus.Offline, "오프라인 · ${wait}초 후 다시 연결 (${e.message ?: "인터넷 연결 확인"})")
+                delay(wait * 1000L)
+            } finally {
+                round?.cancel() // Never leave a subscription running behind the loop.
+                round = null
+            }
+        }
+    }
+
+    private fun resubscribe() {
+        needHello = true
+        round?.cancel()
+    }
+
+    private fun firstSeen(id: String): Boolean = synchronized(seen) {
+        if (!seen.add(id)) return false
+        if (seen.size > 512) seen.remove(seen.first())
+        true
+    }
+
+    private suspend fun handle(group: Group, ev: RelayEvent) {
+        try {
+            val m = try { Protocol.decode(ev.message, group.encKey, Protocol.MSG_AAD) } catch (_: Exception) { return }
+            val from = m.from ?: return
+            if (from == state.deviceId || !firstSeen(ev.id)) return
+            when (m.type) {
+                "hello" -> {
+                    val known = state.memberList.any { it.first == from }
+                    state.seeMember(from, m.name ?: "", m.platform, m.pub)
+                    if (!known && m.time > startedAt - 600_000) sendHello() // Introduce ourselves to a new member.
+                }
+                "leave" -> state.removeMember(from)
+                "clip" -> {
+                    state.seeMember(from, m.name ?: "", null, null)
+                    val clip = readClip(group, m, ev) ?: return
+                    onReceived?.invoke(clip, m.time > startedAt - 120_000 && m.time > Crypto.now() - 600_000)
+                }
+                "rotate" -> applyRotation(group, m)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            log("수신 처리 실패: ${e.message}")
+        } finally {
+            state.setCursor(ev.id)
+        }
+    }
+
+    private suspend fun readClip(group: Group, m: Message, ev: RelayEvent): Clip? {
+        val id = m.id ?: return null
+        try { UUID.fromString(id) } catch (_: Exception) { return null }
+        val mime = m.mime ?: return null
+        if (m.sha == null || m.size <= 0 || m.size > Protocol.MAX_DATA) return null
+        val data = if (m.blob == true) {
+            val url = ev.attachmentUrl ?: return null
+            Crypto.open(group.encKey, relay.download(group.server, url, Protocol.MAX_DATA + 64L), Protocol.blobAad(id))
+        } else (m.text ?: "").toByteArray(Charsets.UTF_8)
+        if (data.size.toLong() != m.size || Crypto.sha(data) != m.sha) throw SecurityException("수신한 내용의 무결성 검사에 실패했습니다.")
+        Protocol.validateContent(mime, data)
+        return Clip(id, m.from!!, Crypto.cleanName(m.name, "기기"), m.time, mime, data)
+    }
+
+    private fun applyRotation(group: Group, m: Message) {
+        val wrapped = m.keys?.get(state.deviceId) ?: return
+        val eph = m.eph ?: return
+        val shared = Crypto.agree(state.key.private, eph)
+        try {
+            val root = Crypto.open(Crypto.hkdf(shared, "ClipBridge/v1/rotate"), Crypto.fromB64(wrapped), "ClipBridge/v1/rotate:" + state.deviceId)
+            if (root.size != 32) return
+            state.setGroup(group.copy(root = Crypto.b64(root)), keepMembers = true)
+            m.removed?.forEach { state.removeMember(it) }
+            log("그룹 키가 교체되었습니다.")
+            resubscribe()
+        } finally { shared.fill(0) }
+    }
+
+    private suspend fun sendHello() {
+        val g = state.currentGroup
+        val m = Message("hello", from = state.deviceId, name = state.displayName, platform = platform, pub = state.publicKey, time = Crypto.now())
+        relay.publish(g.server, g.topic, Protocol.encode(m, g.encKey, Protocol.MSG_AAD), null)
+    }
+
+    /** Encrypts and sends a clip to every device in the group. */
+    suspend fun send(mime: String, data: ByteArray): Clip = withContext(Dispatchers.IO) {
+        Protocol.validateContent(mime, data)
+        val g = state.currentGroup
+        val id = UUID.randomUUID().toString()
+        val inline = mime == "text/plain" && data.size <= Protocol.MAX_INLINE_TEXT
+        val m = Message("clip", id = id, from = state.deviceId, name = state.displayName, time = Crypto.now(), mime = mime, size = data.size.toLong(),
+            sha = Crypto.sha(data), text = if (inline) String(data, Charsets.UTF_8) else null, blob = if (inline) null else true)
+        val blob = if (inline) null else Crypto.seal(g.encKey, data, Protocol.blobAad(id))
+        relay.publish(g.server, g.topic, Protocol.encode(m, g.encKey, Protocol.MSG_AAD), blob)
+        Clip(id, state.deviceId, state.displayName, m.time, mime, data)
+    }
+
+    fun invite() = PairInvite(relay, state)
+
+    /** Joins another device's group using its code. */
+    suspend fun join(server: String, code: String, showSas: (String) -> Unit) {
+        val group = PairJoin.join(relay, server, code, state, platform, showSas)
+        leaveCurrent()
+        state.setGroup(group, keepMembers = false)
+        resubscribe()
+    }
+
+    private suspend fun leaveCurrent() {
+        val old = state.currentGroup
+        if (state.memberList.isEmpty()) return
+        try {
+            relay.publish(old.server, old.topic, Protocol.encode(Message("leave", from = state.deviceId, name = state.displayName, time = Crypto.now()), old.encKey, Protocol.MSG_AAD), null)
+        } catch (e: Exception) { log("그룹 나가기 알림 실패: ${e.message}") }
+    }
+
+    /** Leaves the group: this device starts a new group of its own. */
+    suspend fun leave() {
+        leaveCurrent()
+        state.setGroup(Group.create(state.currentGroup.server), keepMembers = false)
+        resubscribe()
+    }
+
+    /** Removes a device by moving everyone else to a new group key that the removed device never receives. */
+    suspend fun remove(deviceId: String) {
+        val old = state.currentGroup
+        val root = Crypto.random(32)
+        val eph = Crypto.newKey()
+        val keys = HashMap<String, String>()
+        for ((id, member) in state.memberList) {
+            if (id == deviceId || member.pub == null) continue
+            val shared = Crypto.agree(eph.private, member.pub)
+            keys[id] = Crypto.b64(Crypto.seal(Crypto.hkdf(shared, "ClipBridge/v1/rotate"), root, "ClipBridge/v1/rotate:$id"))
+            shared.fill(0)
+        }
+        val m = Message("rotate", from = state.deviceId, time = Crypto.now(), eph = Crypto.publicText(eph), keys = keys, removed = listOf(deviceId))
+        relay.publish(old.server, old.topic, Protocol.encode(m, old.encKey, Protocol.MSG_AAD), null)
+        state.setGroup(old.copy(root = Crypto.b64(root)), keepMembers = true)
+        state.removeMember(deviceId)
+        resubscribe()
+    }
+
+    suspend fun changeServer(server: String) {
+        val value = Group.checkServer(server)
+        leaveCurrent()
+        state.setGroup(Group.create(value), keepMembers = false)
+        resubscribe()
+    }
+
+    suspend fun rename(name: String) {
+        state.setName(name)
+        sendHello()
+    }
+
+    fun close() = scope.cancel()
+}
