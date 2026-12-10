@@ -55,15 +55,16 @@ class ProtocolTest {
         listOf(syncA, syncB, syncC).forEach { it.start() }
         try {
             val invite = syncA.invite()
-            var sasA: String? = null
-            invite.start({ r -> sasA = r.sas; runBlocking { invite.approve(r) } }, {})
+            val sasA = java.util.Collections.synchronizedList(mutableListOf<String>())
+            invite.start({ r -> sasA.add(r.sas); runBlocking { invite.approve(r) } }, {})
             var sasB: String? = null
             withTimeout(20_000) { syncB.join(Group.DEFAULT_SERVER, invite.code.lowercase()) { sasB = it } }
             withTimeout(20_000) { syncC.join(Group.DEFAULT_SERVER, invite.code) {} }
             invite.close()
             assertEquals(a.currentGroup, b.currentGroup)
             assertEquals(a.currentGroup, c.currentGroup)
-            assertNotNull(sasA); assertEquals(sasA, sasB)
+            // A saw one request per joiner; B's 4-digit match number must be the first one.
+            assertEquals(2, sasA.size); assertEquals(sasA[0], sasB)
 
             suspend fun until(what: String, check: () -> Boolean) { withTimeout(10_000) { while (!check()) delay(20) } ; assertTrue(what, check()) }
             until("members known") { a.memberList.size == 2 }
