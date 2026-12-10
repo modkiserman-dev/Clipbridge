@@ -5,18 +5,12 @@ import os, sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 S = 1024
 
-# The original ClipBridge icon (from the first version), redrawn with a sharp arrow tip: a white frame and an arrow on blue,
-# on a 108-unit canvas. The arrow wings run at 45 degrees, and the frame ends are cut parallel to the wing edge they
-# face, leaving an even gap of 4 units.
+# The original ClipBridge icon (from the first version): a white bracket and an arrow on blue, on a 108-unit canvas.
 BLUE = (0x35, 0x5D, 0xE8, 255)
-G = 4 * 2 ** 0.5  # A 4-unit gap measured across a 45-degree cut.
 SHAPES = [
-    # Frame (8 wide, outer box 27..81 x 22..86). Top end cut along x+y = 81-G, right end along x+y = 125+G.
-    [(27, 22), (81 - G - 22, 22), (81 - G - 30, 30), (35, 30), (35, 78), (73, 78), (73, 125 + G - 73), (81, 125 + G - 81), (81, 86), (27, 86)],
-    # Shaft, ending inside the arrow head.
-    [(43, 40), (71, 40), (71, 48), (43, 48)],
-    # Head: tip at (81, 44), wings 8 wide; the upper wing's top corner is level with the frame's top edge.
-    [(59, 22), (81, 44), (59, 66), (59 - G, 66 - G), (81 - 2 * G, 44), (59 - G, 22 + G)],
+    [(27, 22), (65, 22), (65, 30), (35, 30), (35, 78), (73, 78), (73, 53), (81, 53), (81, 86), (27, 86)],
+    [(43, 40), (80, 40), (80, 48), (43, 48)],
+    [(63, 29), (81, 44), (63, 59), (58, 53), (69, 44), (58, 35)],
 ]
 # Android launchers mask the adaptive foreground to a circle or squircle inside the middle 66 units: shrink it to fit.
 SAFE_SCALE = 0.74
