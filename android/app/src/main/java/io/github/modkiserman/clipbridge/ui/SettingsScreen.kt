@@ -9,12 +9,25 @@ import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.input.KeyboardType
@@ -32,42 +45,60 @@ import kotlinx.coroutines.launch
 
 @Composable
 private fun ToggleRow(title: String, description: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
-            Muted(description)
-        }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        InfoTitle(title, description, Modifier.weight(1f))
         Spacer(Modifier.width(12.dp))
         Switch(checked = checked, onCheckedChange = onChange)
     }
 }
 
-/** Slider from 0 to 50 with a number box on its right; either one can be used. */
+/** Same layout as the PC: icon and label, a slider from 0 to 50, and a small number box on the right. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun LimitRow(label: String, initial: Int, onChange: (Int) -> Unit) {
+private fun LimitRow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, initial: Int, onChange: (Int) -> Unit) {
     var value by remember { mutableIntStateOf(initial) }
     var text by remember { mutableStateOf(initial.toString()) }
+    val primary = MaterialTheme.colorScheme.primary
+    val inactive = MaterialTheme.colorScheme.surfaceVariant
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(label, modifier = Modifier.width(56.dp))
+        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(label, modifier = Modifier.width(52.dp))
         Slider(
-            value = value.toFloat(), valueRange = 0f..History.MAX_PER_KIND.toFloat(), steps = History.MAX_PER_KIND - 1,
+            value = value.toFloat(), valueRange = 0f..History.MAX_PER_KIND.toFloat(),
             onValueChange = { value = it.roundToInt(); text = value.toString() },
             onValueChangeFinished = { onChange(value) },
+            thumb = { Box(Modifier.size(20.dp).background(primary, CircleShape)) },
+            track = {
+                Canvas(Modifier.fillMaxWidth().height(4.dp)) {
+                    val y = size.height / 2
+                    val split = size.width * value / History.MAX_PER_KIND
+                    drawLine(inactive, Offset(0f, y), Offset(size.width, y), strokeWidth = size.height, cap = StrokeCap.Round)
+                    drawLine(primary, Offset(0f, y), Offset(split, y), strokeWidth = size.height, cap = StrokeCap.Round)
+                }
+            },
             modifier = Modifier.weight(1f),
         )
-        Spacer(Modifier.width(8.dp))
-        OutlinedTextField(
+        Spacer(Modifier.width(10.dp))
+        BasicTextField(
             value = text,
             onValueChange = { t ->
                 val digits = t.filter { it.isDigit() }.take(2)
-                text = digits
-                digits.toIntOrNull()?.let { n -> value = n.coerceIn(0, History.MAX_PER_KIND); if (n > History.MAX_PER_KIND) text = value.toString(); onChange(value) }
+                val n = digits.toIntOrNull()
+                text = if (n != null && n > History.MAX_PER_KIND) History.MAX_PER_KIND.toString() else digits
+                text.toIntOrNull()?.let { v -> value = v; onChange(v) }
             },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            textStyle = MaterialTheme.typography.bodyLarge.copy(textAlign = TextAlign.Center),
-            modifier = Modifier.width(72.dp),
+            textStyle = MaterialTheme.typography.bodyLarge.copy(textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold),
+            cursorBrush = SolidColor(primary),
+            modifier = Modifier.width(52.dp).height(36.dp)
+                .background(MaterialTheme.colorScheme.surfaceContainerHighest, RoundedCornerShape(8.dp))
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
+                .wrapContentHeight(Alignment.CenterVertically),
         )
+        Spacer(Modifier.width(6.dp))
+        Text("개", color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -115,18 +146,19 @@ fun SettingsScreen(app: App, toast: (String) -> Unit) {
             if (background || screenshots) {
                 val pm = context.getSystemService(PowerManager::class.java)
                 if (!pm.isIgnoringBatteryOptimizations(context.packageName)) {
-                    Muted("삼성 기기는 배터리 최적화 때문에 연결이 끊길 수 있습니다. 앱 정보 → 배터리에서 ‘제한 없음’으로 바꾸면 안정적으로 동작합니다.")
-                    OutlinedButton(onClick = {
-                        try { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + context.packageName))) } catch (_: Exception) { }
-                    }) { Text("앱 정보 열기") }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        InfoTitle("배터리 제한 풀기", "삼성 기기는 배터리 최적화 때문에 연결이 끊길 수 있습니다. 앱 정보 → 배터리에서 ‘제한 없음’으로 바꾸면 안정적으로 동작합니다.", Modifier.weight(1f))
+                        OutlinedButton(onClick = {
+                            try { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + context.packageName))) } catch (_: Exception) { }
+                        }) { Text("앱 정보") }
+                    }
                 }
             }
             ToggleRow("받았을 때 알림", "앱을 보고 있지 않을 때 받은 항목을 알려 줍니다.", notifications) { notifications = it; s.notifications = it }
         }
 
-        SectionCard("화면") {
-            Text("화면 모드", style = MaterialTheme.typography.bodyLarge)
-            val modes = listOf("system" to "시스템 설정", "light" to "밝게", "dark" to "어둡게")
+        SectionCard("화면 모드") {
+            val modes = listOf("light" to "밝게", "system" to "시스템 설정", "dark" to "어둡게")
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                 modes.forEachIndexed { i, (key, label) ->
                     SegmentedButton(
@@ -140,8 +172,8 @@ fun SettingsScreen(app: App, toast: (String) -> Unit) {
 
         SectionCard("클립보드 기록") {
             ToggleRow("클립보드 기록 저장", "주고받은 텍스트와 이미지를 이 기기에 보관합니다. 고정한 항목은 개수와 상관없이 남습니다.", history) { history = it; s.saveHistory = it }
-            LimitRow("텍스트", s.historyTexts) { s.historyTexts = it; app.history.enforce() }
-            LimitRow("이미지", s.historyImages) { s.historyImages = it; app.history.enforce() }
+            LimitRow(Icons.Outlined.TextFields, "텍스트", s.historyTexts) { s.historyTexts = it; app.history.enforce() }
+            LimitRow(Icons.Outlined.Image, "이미지", s.historyImages) { s.historyImages = it; app.history.enforce() }
         }
 
         SectionCard("업데이트") {
@@ -157,8 +189,7 @@ fun SettingsScreen(app: App, toast: (String) -> Unit) {
                 }
             }) { Text("지금 확인") }
         }
-        SectionCard("고급") {
-            Muted("중계 서버(ntfy) 주소입니다. 내용은 기기에서 암호화되므로 서버는 내용을 볼 수 없습니다. 바꾸면 이 기기는 그룹에서 빠지고, 다른 기기들도 같은 주소로 다시 연결해야 합니다.")
+        SectionCard("고급", info = "중계 서버(ntfy) 주소입니다. 내용은 기기에서 암호화되므로 서버는 내용을 볼 수 없습니다. 바꾸면 이 기기는 그룹에서 빠지고, 다른 기기들도 같은 주소로 다시 연결해야 합니다.") {
             OutlinedTextField(server, { server = it }, singleLine = true, label = { Text("서버 주소") }, modifier = Modifier.fillMaxWidth())
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = {
@@ -171,14 +202,15 @@ fun SettingsScreen(app: App, toast: (String) -> Unit) {
                 }) { Text("적용") }
                 TextButton(onClick = { server = Group.DEFAULT_SERVER }) { Text("기본값") }
             }
-            Muted("전송이 느리거나 안 될 때 진단 기록(보내고 받은 시간과 크기, 오류)을 공유할 수 있습니다. 내용 자체는 들어 있지 않습니다.")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+            InfoTitle("진단 기록", "전송이 느리거나 안 될 때 공유해 주세요. 보내고 받은 시간과 크기, 오류만 들어 있고 내용은 들어 있지 않습니다.", Modifier.weight(1f))
             OutlinedButton(onClick = {
                 val send = Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, app.readLog().ifEmpty { "(기록 없음)" }) }
                 context.startActivity(Intent.createChooser(send, "진단 기록 공유"))
-            }) { Text("진단 기록 공유") }
+            }) { Text("공유") }
+            }
         }
-        SectionCard("정보") {
-            Muted("ClipBridge는 PC, 폰, 태블릿 사이에서 클립보드를 주고받는 오픈소스 앱입니다. 전송 내용은 그룹 키로 종단간 암호화됩니다.")
+        SectionCard("정보", info = "ClipBridge는 PC, 폰, 태블릿 사이에서 클립보드를 주고받는 오픈소스 앱입니다. 전송 내용은 그룹 키로 종단간 암호화됩니다.") {
             TextButton(onClick = { uri.openUri("https://github.com/" + Updater.REPOSITORY) }) { Text("github.com/" + Updater.REPOSITORY) }
         }
     }

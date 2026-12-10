@@ -15,5 +15,5 @@
         <item name="android:windowAnimationStyle">@null</item>
     </style>
     <color name="background">#FFF5F6F8</color>
-    <color name="ic_launcher_background">#FF2563EB</color>
+    <color name="ic_launcher_background">#FF355DE8</color>
 </resources>

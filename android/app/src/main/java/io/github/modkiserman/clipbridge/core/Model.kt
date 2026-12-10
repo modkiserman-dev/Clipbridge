@@ -53,6 +53,8 @@ data class Message(
     val removed: List<String>? = null,
     val nonce: String? = null,
     val box: String? = null,
+    /** On a hello: asks the others to answer with their own hello, so they show as online right away. */
+    val ask: Boolean? = null,
 ) {
     fun toJson(): JSONObject {
         val o = JSONObject().put("type", type)
@@ -72,6 +74,7 @@ data class Message(
         removed?.let { r -> o.put("removed", JSONArray().also { a -> r.forEach { a.put(it) } }) }
         nonce?.let { o.put("nonce", it) }
         box?.let { o.put("box", it) }
+        ask?.let { o.put("ask", it) }
         return o
     }
 
@@ -87,6 +90,7 @@ data class Message(
             keys = o.optJSONObject("keys")?.let { k -> k.keys().asSequence().associateWith { k.getString(it) } },
             removed = o.optJSONArray("removed")?.let { a -> (0 until a.length()).map { a.getString(it) } },
             nonce = o.str("nonce"), box = o.str("box"),
+            ask = if (o.has("ask") && !o.isNull("ask")) o.getBoolean("ask") else null,
         )
     }
 }
@@ -154,7 +158,8 @@ object Protocol {
     }
 }
 
-data class Member(val name: String, val platform: String, val pub: String?, val lastSeen: Long)
+/** [away]: the device said goodbye when it closed; cleared by its next message. */
+data class Member(val name: String, val platform: String, val pub: String?, val lastSeen: Long, val away: Boolean = false)
 
 /** Clip content after decryption. */
 class Clip(val id: String, val from: String, val fromName: String, val time: Long, val mime: String, val data: ByteArray) {

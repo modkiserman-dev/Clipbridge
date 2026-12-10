@@ -4,7 +4,8 @@ using System.Text.Json;
 
 namespace ClipBridge;
 
-public sealed record Member(string Name, string Platform, string? Pub, long LastSeen);
+/// <param name="Away">The device said goodbye when it closed; cleared by its next message.</param>
+public sealed record Member(string Name, string Platform, string? Pub, long LastSeen, bool Away = false);
 
 public sealed record StateData(int Version, string DeviceId, string? Name, string Key, Group Group, Dictionary<string, Member> Members, string? Cursor);
 
@@ -82,17 +83,43 @@ public sealed class DeviceState : IDisposable
         Update(d => d with { Group = group, Cursor = null, Members = keepMembers ? d.Members : new() });
     }
 
-    public void SeeMember(string id, string name, string? platform, string? pub)
+    /// <summary>Records a message from a device, sent at <paramref name="at"/> (its own clock, capped at now).</summary>
+    public void SeeMember(string id, string name, string? platform, string? pub, long at)
     {
         if (id == DeviceId) return;
+        at = Math.Min(at, Crypto.Now);
         Update(d =>
         {
             var members = new Dictionary<string, Member>(d.Members);
             members.TryGetValue(id, out var old);
-            members[id] = new Member(Crypto.CleanName(name, "기기"), platform ?? old?.Platform ?? "", pub ?? old?.Pub, Crypto.Now);
+            bool newer = old == null || at > old.LastSeen;
+            members[id] = new Member(Crypto.CleanName(name, "기기"), platform ?? old?.Platform ?? "", pub ?? old?.Pub,
+                newer ? at : old!.LastSeen, newer ? false : old!.Away);
             return d with { Members = members };
         });
     }
+
+    /// <summary>Marks a device as closed (it said goodbye at <paramref name="at"/>), so it shows as offline at once.</summary>
+    public void MarkAway(string id, long at)
+    {
+        at = Math.Min(at, Crypto.Now);
+        Update(d =>
+        {
+            if (!d.Members.TryGetValue(id, out var old) || at < old.LastSeen) return d;
+            var members = new Dictionary<string, Member>(d.Members) { [id] = old with { Away = true, LastSeen = at } };
+            return d with { Members = members };
+        });
+    }
+
+    /// <summary>Marks the devices that sent nothing since <paramref name="since"/> as offline.</summary>
+    public void MarkSilentAway(long since) => Update(d =>
+    {
+        var silent = d.Members.Where(m => m.Key != d.DeviceId && !m.Value.Away && m.Value.LastSeen < since).Select(m => m.Key).ToList();
+        if (silent.Count == 0) return d;
+        var members = new Dictionary<string, Member>(d.Members);
+        foreach (string id in silent) members[id] = members[id] with { Away = true };
+        return d with { Members = members };
+    });
 
     public void RemoveMember(string id) => Update(d =>
     {

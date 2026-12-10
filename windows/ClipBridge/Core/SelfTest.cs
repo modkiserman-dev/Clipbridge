@@ -40,6 +40,7 @@ static class SelfTest
             Check(a.Group.Root != b.Group.Root, "Each device starts in its own group");
 
             var relay = new MemoryRelay();
+            Sync.AnswerTimeout = TimeSpan.FromSeconds(1);
             await using var syncA = new Sync(relay, a);
             await using var syncB = new Sync(relay, b, "android");
             await using var syncC = new Sync(relay, c, "android");
@@ -98,6 +99,15 @@ static class SelfTest
             await syncA.Send("image/jpeg", jpeg.ToArray());
             await Until(() => gotB.Any(x => x.Clip.Mime == "image/jpeg" && x.Clip.Data.SequenceEqual(jpeg.ToArray())), "JPEG arrives byte-for-byte");
             Check(await Rejects(() => syncA.Send("image/gif", png.ToArray())), "Other image types are refused");
+
+            // Closing an app tells the others right away.
+            await Until(() => syncA.Status == SyncState.Online && syncB.Status == SyncState.Online, "Devices are online");
+            Check(syncA.IsOnline(a.Members.First(m => m.Key == b.DeviceId).Value), "Other device shows as online");
+            await syncB.SayBye(TimeSpan.FromSeconds(5));
+            await Until(() => !syncA.IsOnline(a.Members.First(m => m.Key == b.DeviceId).Value), "Closed device shows as offline at once");
+            await Task.Delay(Sync.AnswerTimeout);
+            await syncA.Send("text/plain", Encoding.UTF8.GetBytes("거기 있나요"));
+            await Until(() => syncA.IsOnline(a.Members.First(m => m.Key == b.DeviceId).Value), "Sending asks offline devices, and an answer shows them online again");
             Check(await Rejects(() => syncA.Send("text/plain", new byte[Protocol.MaxData + 1])), "Oversized clip is refused");
 
             // Tampered and foreign messages are ignored.

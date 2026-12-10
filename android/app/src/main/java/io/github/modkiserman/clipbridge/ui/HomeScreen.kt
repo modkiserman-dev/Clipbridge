@@ -56,7 +56,8 @@ fun HomeScreen(app: App, toast: (String) -> Unit, navigate: (Page) -> Unit) {
                 Text(when (status.status) { SyncStatus.Online -> "연결됨"; SyncStatus.Connecting -> "연결 중…"; else -> "오프라인" }, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             }
             if (status.status == SyncStatus.Offline) Muted(status.text)
-            Muted("이 기기: ${app.state.displayName} · 연결된 기기 ${members.size}대")
+            Muted("연결된 기기 ${members.size}대")
+            if (members.isNotEmpty()) DeviceTiles(app)
             Text(sendStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
 
@@ -66,13 +67,6 @@ fun HomeScreen(app: App, toast: (String) -> Unit, navigate: (Page) -> Unit) {
                 Button(onClick = { showJoin = true }) { Text("코드 입력") }
                 OutlinedButton(onClick = { showAdd = true }) { Text("기기 추가") }
             }
-        }
-
-        SectionCard("주고받는 방법") {
-            Muted("다른 기기에서 복사하면 이 기기 클립보드에 바로 들어옵니다. 이 기기에서 보낼 때는 다음 중 편한 방법을 쓰세요.")
-            Muted("• 스크린샷: 설정에서 ‘새 스크린샷 자동 보내기’를 켜면 찍는 즉시 보냅니다.")
-            Muted("• 복사한 텍스트·이미지: ClipBridge를 열면 바로 보냅니다. 알림창의 ‘클립보드 보내기’ 버튼이나, 글자를 선택했을 때 나오는 메뉴의 ‘ClipBridge로 보내기’도 됩니다.")
-            Muted("• 사진·파일 앱: 공유 → ClipBridge로 보내기")
         }
 
         SectionCard("최근 항목") {
@@ -90,6 +84,12 @@ fun HomeScreen(app: App, toast: (String) -> Unit, navigate: (Page) -> Unit) {
                     TextButton(onClick = { navigate(Page.History) }) { Text("기록 전체 보기") }
                 }
             }
+        }
+        SectionCard("주고받는 방법") {
+            Muted("다른 기기에서 복사하면 이 기기 클립보드에 바로 들어옵니다. 이 기기에서 보낼 때는 다음 중 편한 방법을 쓰세요.")
+            Muted("• 스크린샷: 설정에서 ‘새 스크린샷 자동 보내기’를 켜면 찍는 즉시 보냅니다.")
+            Muted("• 복사한 텍스트·이미지: ClipBridge를 열면 바로 보냅니다. 알림창의 ‘클립보드 보내기’ 버튼이나, 글자를 선택했을 때 나오는 메뉴의 ‘ClipBridge로 보내기’도 됩니다.")
+            Muted("• 사진·파일 앱: 공유 → ClipBridge로 보내기")
         }
     }
     if (showAdd) AddDeviceDialog(app) { showAdd = false }

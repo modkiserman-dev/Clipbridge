@@ -98,7 +98,11 @@ public sealed class MainForm : Form
         var sidebar = new Panel { Dock = DockStyle.Left, Width = 230, BackColor = Theme.Surface };
         sidebar.Paint += (_, e) => { using var pen = new Pen(Theme.Border); e.Graphics.DrawLine(pen, sidebar.Width - 1, 0, sidebar.Width - 1, sidebar.Height); };
         var nav = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Surface, Padding = new Padding(0, 8, 0, 0) };
-        var brand = new Label { Text = "      ClipBridge", Dock = DockStyle.Top, Height = 64, Font = new Font(Theme.FontName, 15f, FontStyle.Bold), ForeColor = Theme.Text, Padding = new Padding(20, 0, 0, 0), TextAlign = ContentAlignment.MiddleLeft, Image = new Bitmap(Theme.AppIcon().ToBitmap(), 28, 28), ImageAlign = ContentAlignment.MiddleLeft };
+        var brand = new Panel { Dock = DockStyle.Top, Height = 76, BackColor = Theme.Surface };
+        var logo = new PictureBox { Image = Theme.Logo(40), SizeMode = PictureBoxSizeMode.Zoom, Size = new Size(40, 40), Location = new Point(20, 18) };
+        var name = new Label { Text = "ClipBridge", AutoSize = true, Font = new Font("Times New Roman", 19f, FontStyle.Bold), ForeColor = Theme.Text, Location = new Point(68, 22), BackColor = Theme.Surface };
+        brand.Controls.Add(logo);
+        brand.Controls.Add(name);
         sidebar.Controls.Add(nav);
         sidebar.Controls.Add(sidebarStatus);
         sidebar.Controls.Add(brand);
