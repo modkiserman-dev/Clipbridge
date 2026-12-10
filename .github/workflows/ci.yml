@@ -23,6 +23,26 @@ jobs:
           $p = Start-Process -FilePath out/ClipBridge.exe -ArgumentList '--self-test', "$PWD\self-test.txt" -Wait -PassThru
           Get-Content self-test.txt
           if ($p.ExitCode -ne 0) { throw "self-test failed ($($p.ExitCode))" }
+      - name: Start the app (fresh, and after 0.2.0 ran)
+        shell: pwsh
+        run: |
+          function Smoke($exe, $label) {
+            $p = Start-Process -FilePath $exe -PassThru
+            Start-Sleep -Seconds 15
+            $alive = -not $p.HasExited
+            if ($alive) { Stop-Process -Id $p.Id -Force } else { Write-Host "$label exited with $($p.ExitCode)" }
+            $log = "$env:LOCALAPPDATA\ClipBridge\logs\status.log"
+            if (Test-Path $log) { Write-Host "--- $label log"; Get-Content $log -Tail 40 }
+            Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=(Get-Date).AddMinutes(-1)} -ErrorAction SilentlyContinue |
+              Where-Object { $_.Message -match 'ClipBridge' } | Select-Object -First 3 | ForEach-Object { $_.Message }
+            if (-not $alive) { throw "$label did not stay open" }
+            if ((Test-Path $log) -and (Select-String -Path $log -Pattern 'Exception' -Quiet)) { throw "$label logged an error" }
+          }
+          Smoke "out/ClipBridge.exe" "fresh start"
+          Remove-Item -Recurse -Force "$env:LOCALAPPDATA\ClipBridge" -ErrorAction SilentlyContinue
+          Invoke-WebRequest https://github.com/modkiserman-dev/Clipbridge/releases/download/v0.2.0/ClipBridge.exe -OutFile old.exe
+          Smoke "old.exe" "0.2.0"
+          Smoke "out/ClipBridge.exe" "after 0.2.0"
       - uses: actions/upload-artifact@v4
         with:
           name: ClipBridge-windows

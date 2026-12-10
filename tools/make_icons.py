@@ -5,29 +5,37 @@ import os, sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 S = 1024
 
-# The original ClipBridge icon (from the first version): a white bracket and an arrow on blue, on a 108-unit canvas.
-BLUE = (0x35, 0x5D, 0xE8, 255)
-SHAPES = [
-    [(27, 22), (65, 22), (65, 30), (35, 30), (35, 78), (73, 78), (73, 53), (81, 53), (81, 86), (27, 86)],
-    [(43, 40), (80, 40), (80, 48), (43, 48)],
-    [(63, 29), (81, 44), (63, 59), (58, 53), (69, 44), (58, 35)],
-]
-
-def draw(size=S, background=True, cutout=False, rounded=False):
+def draw(size=S, background=True, cutout=False):
     img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
     if background:
-        if rounded:
-            d.rounded_rectangle([0, 0, S - 1, S - 1], radius=S // 6, fill=BLUE)
-        else:
-            d.rectangle([0, 0, S, S], fill=BLUE)
-    k = S / 108
-    for shape in SHAPES:
-        d.polygon([(x * k, y * k) for x, y in shape], fill=(255, 255, 255, 255))
+        # Vertical blue gradient in a rounded square.
+        grad = Image.new("RGBA", (S, S))
+        gd = ImageDraw.Draw(grad)
+        for y in range(S):
+            t = y / S
+            c = (int(59 + (29 - 59) * t), int(130 + (78 - 130) * t), int(246 + (216 - 246) * t), 255)
+            gd.line([(0, y), (S, y)], fill=c)
+        mask = Image.new("L", (S, S), 0)
+        ImageDraw.Draw(mask).rounded_rectangle([40, 40, S - 40, S - 40], radius=220, fill=255)
+        img.paste(grad, (0, 0), mask)
+    white = (255, 255, 255, 255)
+    blue = (0, 0, 0, 0) if cutout else (37, 99, 235, 255)
+    # Clipboard board.
+    d.rounded_rectangle([262, 230, 762, 850], radius=70, fill=white)
+    # Clip at the top.
+    d.rounded_rectangle([392, 170, 632, 300], radius=46, fill=white)
+    d.rounded_rectangle([432, 210, 592, 262], radius=24, fill=blue)
+    # Two arrows: right (top) and left (bottom), meaning "share between devices".
+    w = 34
+    d.line([(352, 480), (640, 480)], fill=blue, width=w)
+    d.polygon([(690, 480), (610, 420), (610, 540)], fill=blue)
+    d.line([(384, 660), (672, 660)], fill=blue, width=w)
+    d.polygon([(334, 660), (414, 600), (414, 720)], fill=blue)
     return img.resize((size, size), Image.LANCZOS)
 
 def main():
-    big = draw(rounded=True)
+    big = draw()
     ico = os.path.join(ROOT, "windows", "ClipBridge", "Assets", "app.ico")
     big.save(ico, sizes=[(16, 16), (20, 20), (24, 24), (32, 32), (40, 40), (48, 48), (64, 64), (128, 128), (256, 256)])
     big.resize((512, 512), Image.LANCZOS).save(os.path.join(ROOT, "docs", "icon.png"))
@@ -35,10 +43,18 @@ def main():
     for name, px in {"mdpi": 48, "hdpi": 72, "xhdpi": 96, "xxhdpi": 144, "xxxhdpi": 192}.items():
         folder = os.path.join(res, "mipmap-" + name)
         os.makedirs(folder, exist_ok=True)
-        draw(px, rounded=True).save(os.path.join(folder, "ic_launcher.png"))
-        # Adaptive icon foreground: the shapes already sit inside the 108-unit canvas, as in the original.
-        draw(int(px * 108 / 48), background=False).save(os.path.join(folder, "ic_launcher_foreground.png"))
+        draw(px).save(os.path.join(folder, "ic_launcher.png"))
+        # Adaptive icon foreground: content within the 66% safe zone of a 108dp canvas.
+        fg = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+        inner = draw(int(S * 0.62), background=False)
+        fg.paste(inner, ((S - inner.width) // 2, (S - inner.height) // 2), inner)
+        fg.resize((int(px * 108 / 48),) * 2, Image.LANCZOS).save(os.path.join(folder, "ic_launcher_foreground.png"))
+    # Logo shown in the app's side menu (40 dp, sharp up to 4x screens).
+    nodpi = os.path.join(res, "drawable-nodpi")
+    os.makedirs(nodpi, exist_ok=True)
+    draw(160).save(os.path.join(nodpi, "logo.png"))
     # Small monochrome notification icon.
+    mono = draw(96, background=False)
     for name, px in {"mdpi": 24, "hdpi": 36, "xhdpi": 48, "xxhdpi": 72, "xxxhdpi": 96}.items():
         folder = os.path.join(res, "drawable-" + name)
         os.makedirs(folder, exist_ok=True)

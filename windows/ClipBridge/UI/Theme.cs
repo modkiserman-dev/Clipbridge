@@ -298,6 +298,7 @@ class NumberBox : Panel
     protected override void OnLayout(LayoutEventArgs e)
     {
         base.OnLayout(e);
+        if (box == null) return; // Layout already runs while the constructor sets the size.
         box.Location = new Point((Width - box.Width) / 2, (Height - box.Height) / 2);
     }
 
