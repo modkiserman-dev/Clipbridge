@@ -95,7 +95,11 @@ fun Shell(app: App, page: MutableState<Page>) {
     }
 
     val items: @Composable ColumnScope.() -> Unit = {
-        Text("ClipBridge", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 28.dp, vertical = 20.dp))
+        Row(Modifier.padding(horizontal = 24.dp, vertical = 20.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(R.drawable.logo), contentDescription = null, modifier = Modifier.size(40.dp))
+            Spacer(Modifier.width(12.dp))
+            Text("ClipBridge", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, fontFamily = androidx.compose.ui.text.font.FontFamily.Serif)
+        }
         Page.entries.forEach { p ->
             NavigationDrawerItem(
                 label = { Text(p.title) },

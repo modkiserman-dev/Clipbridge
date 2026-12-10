@@ -37,7 +37,7 @@ fun DevicesSection(app: App, toast: (String) -> Unit) {
     var removeTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
     val uri = LocalUriHandler.current
 
-    SectionCard("기기") {
+    SectionCard("기기", info = "같은 그룹의 기기끼리 클립보드를 주고받습니다. PC 없이 폰과 태블릿끼리도 연결할 수 있습니다. 새 기기를 연결하려면 한쪽에서 ‘기기 추가’로 4자리 코드를 만들고, 다른 쪽에서 ‘코드 입력’에 넣으세요.") {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("이 기기", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -45,7 +45,6 @@ fun DevicesSection(app: App, toast: (String) -> Unit) {
             }
             OutlinedButton(onClick = { rename = app.state.displayName }) { Text("이름 변경") }
         }
-        Muted("같은 그룹의 기기끼리 클립보드를 주고받습니다. PC 없이 폰과 태블릿끼리도 연결할 수 있습니다.")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = { showAdd = true }) { Text("기기 추가") }
             OutlinedButton(onClick = { showJoin = true }) { Text("코드 입력") }
