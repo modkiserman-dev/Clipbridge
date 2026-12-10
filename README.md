@@ -50,7 +50,7 @@ docs/PROTOCOL.md     두 앱이 공유하는 동기화·암호화 프로토콜
 
 - Windows: `dotnet publish windows/ClipBridge/ClipBridge.csproj -c Release -o out` → `out/ClipBridge.exe --self-test result.txt`
 - Android: `cd android && gradle testDebugUnitTest assembleDebug`
-- 릴리스: `v1.2.3` 형식의 태그를 푸시하면 GitHub Actions가 exe와 서명된 APK를 빌드해 릴리스에 올립니다.
+- 릴리스: `main`의 `VERSION` 파일 숫자를 올리면(예: `1.0.1`) GitHub Actions가 exe와 서명된 APK를 빌드해 `v1.0.1` 태그와 릴리스를 만듭니다. `v1.2.3` 형식의 태그를 직접 푸시해도 됩니다.
   APK 서명에는 리포 Secrets의 `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`가 필요합니다.
 
 ## 라이선스
