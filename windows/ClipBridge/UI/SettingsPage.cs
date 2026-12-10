@@ -43,15 +43,11 @@ class SettingsPage : Page
         }));
         generalBody.Controls.Add(Toggle("창을 닫아도 작업 표시줄에서 계속 실행", "끄면 오른쪽 위 X를 눌렀을 때 프로그램이 완전히 종료되어 더 이상 주고받지 않습니다.", s.CloseToTray, v => { s.CloseToTray = v; s.Save(); }));
         generalBody.Controls.Add(Toggle("받았을 때 알림 표시", "다른 기기에서 보낸 항목이 도착하면 화면 오른쪽 아래에 알려 줍니다.", s.ShowNotifications, v => { s.ShowNotifications = v; s.Save(); }));
-        var theme = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 200, BackColor = Theme.Background, ForeColor = Theme.Text, FlatStyle = FlatStyle.Flat, Margin = new Padding(0, 2, 0, 0) };
-        var modes = new[] { ("system", "시스템 설정 따르기"), ("light", "밝게"), ("dark", "어둡게") };
-        foreach (var (_, label) in modes) theme.Items.Add(label);
-        theme.SelectedIndex = Math.Max(0, Array.FindIndex(modes, m => m.Item1 == s.ThemeMode));
-        theme.SelectedIndexChanged += (_, _) =>
+        var modes = new[] { ("light", "밝게"), ("system", "시스템 설정"), ("dark", "어둡게") };
+        var theme = new Segmented(modes.Select(m => m.Item2).ToArray(), Math.Max(0, Array.FindIndex(modes, m => m.Item1 == s.ThemeMode)));
+        theme.Changed += index =>
         {
-            string value = modes[theme.SelectedIndex].Item1;
-            if (value == s.ThemeMode) return;
-            s.ThemeMode = value;
+            s.ThemeMode = modes[index].Item1;
             s.Save();
             BeginInvoke(shell.ApplyTheme); // Rebuilds the window, including this page.
         };
@@ -61,8 +57,8 @@ class SettingsPage : Page
 
         var (clip, clipBody) = NewCard("클립보드 기록");
         clipBody.Controls.Add(Toggle("클립보드 기록 저장", "주고받은 텍스트와 이미지를 이 PC에 보관합니다. 고정한 항목은 개수와 상관없이 남습니다.", s.SaveHistory, v => { s.SaveHistory = v; s.Save(); }));
-        clipBody.Controls.Add(LimitRow("텍스트", s.HistoryTexts, v => { s.HistoryTexts = v; s.Save(); shell.History.Enforce(); }));
-        clipBody.Controls.Add(LimitRow("이미지", s.HistoryImages, v => { s.HistoryImages = v; s.Save(); shell.History.Enforce(); }));
+        clipBody.Controls.Add(LimitRow(Theme.IconText, "텍스트", s.HistoryTexts, v => { s.HistoryTexts = v; s.Save(); shell.History.Enforce(); }));
+        clipBody.Controls.Add(LimitRow(Theme.IconImage, "이미지", s.HistoryImages, v => { s.HistoryImages = v; s.Save(); shell.History.Enforce(); }));
         Column.Controls.Add(clip);
 
         var (update, updateBody) = NewCard("업데이트");
@@ -110,25 +106,21 @@ class SettingsPage : Page
         FillDevices();
     }
 
-    /// <summary>Slider (0 to 50) with a number box on its right; either one can be used.</summary>
-    static Control LimitRow(string label, int value, Action<int> changed)
+    /// <summary>Icon and label, then a slider (0 to 50) with a number box on its right; either one can be used.</summary>
+    static Control LimitRow(string icon, string label, int value, Action<int> changed)
     {
-        var row = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Margin = new Padding(0, 6, 0, 0), BackColor = Theme.Surface };
-        var name = new Label { Text = label, AutoSize = false, Width = 70, Height = 32, TextAlign = ContentAlignment.MiddleLeft, Font = Theme.Body, ForeColor = Theme.Text };
-        var slider = new TrackBar { Minimum = 0, Maximum = History.MaxPerKind, TickFrequency = 10, SmallChange = 1, LargeChange = 5, Width = 280, Value = Math.Clamp(value, 0, History.MaxPerKind), BackColor = Theme.Surface, TickStyle = TickStyle.None, AutoSize = false, Height = 32 };
-        var number = new NumericUpDown { Minimum = 0, Maximum = History.MaxPerKind, Value = slider.Value, Width = 64, BackColor = Theme.Background, ForeColor = Theme.Text, Margin = new Padding(8, 4, 0, 0), TextAlign = HorizontalAlignment.Center };
-        var unit = new Label { Text = "개", AutoSize = true, Font = Theme.Body, ForeColor = Theme.Muted, Margin = new Padding(4, 8, 0, 0) };
+        var row = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Margin = new Padding(0, 8, 0, 0), BackColor = Theme.Surface };
+        var glyph = new Label { Text = icon, Font = Theme.Icons, ForeColor = Theme.Muted, AutoSize = false, Size = new Size(26, 34), TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(0) };
+        var name = new Label { Text = label, AutoSize = false, Width = 64, Height = 34, TextAlign = ContentAlignment.MiddleLeft, Font = Theme.Body, ForeColor = Theme.Text, Margin = new Padding(0) };
+        var slider = new NoWheelTrackBar { Minimum = 0, Maximum = History.MaxPerKind, SmallChange = 1, LargeChange = 5, Width = 280, Value = Math.Clamp(value, 0, History.MaxPerKind), BackColor = Theme.Surface, TickStyle = TickStyle.None, AutoSize = false, Height = 34, Margin = new Padding(0) };
+        var number = new NumberBox(slider.Value, History.MaxPerKind);
+        var unit = new Label { Text = "개", AutoSize = false, Size = new Size(24, 34), TextAlign = ContentAlignment.MiddleLeft, Font = Theme.Body, ForeColor = Theme.Muted, Margin = new Padding(6, 0, 0, 0) };
         var save = new System.Windows.Forms.Timer { Interval = 400 };
-        save.Tick += (_, _) => { save.Stop(); changed((int)number.Value); };
-        slider.ValueChanged += (_, _) => { if (number.Value != slider.Value) number.Value = slider.Value; };
-        number.ValueChanged += (_, _) =>
-        {
-            if (slider.Value != (int)number.Value) slider.Value = (int)number.Value;
-            save.Stop();
-            save.Start();
-        };
+        save.Tick += (_, _) => { save.Stop(); changed(number.Value); };
+        slider.ValueChanged += (_, _) => { number.Value = slider.Value; save.Stop(); save.Start(); };
+        number.Changed += n => { if (slider.Value != n) slider.Value = n; save.Stop(); save.Start(); };
         row.Disposed += (_, _) => save.Dispose();
-        row.Controls.AddRange(new Control[] { name, slider, number, unit });
+        row.Controls.AddRange(new Control[] { glyph, name, slider, number, unit });
         return row;
     }
 

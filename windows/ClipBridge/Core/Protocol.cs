@@ -107,6 +107,8 @@ public sealed record Message
     public List<string>? Removed { get; init; }
     public string? Nonce { get; init; }
     public string? Box { get; init; }
+    /// <summary>On a hello: asks the others to answer with their own hello, so they show as online right away.</summary>
+    public bool? Ask { get; init; }
 }
 
 public static class Protocol

@@ -7,6 +7,8 @@ class HomePage : Page
     readonly Label status = new() { AutoSize = true, Font = Theme.Subtitle, ForeColor = Theme.Text, Margin = new Padding(0, 3, 0, 0) };
     readonly Label summary;
     readonly Label sendStatus;
+    readonly FlowLayoutPanel deviceTiles = new() { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = true, Margin = new Padding(0, 4, 0, 4), BackColor = Theme.Surface };
+    readonly System.Windows.Forms.Timer refresh = new() { Interval = 30_000 };
     readonly Card startCard;
     readonly PictureBox preview = new() { SizeMode = PictureBoxSizeMode.Zoom, Size = new Size(360, 200), Visible = false, Margin = new Padding(0, 4, 0, 8), BackColor = Theme.Surface };
     readonly Label latestText;
@@ -21,6 +23,7 @@ class HomePage : Page
         statusBody.Controls.Add(Row(dot, status));
         summary = Caption("", Theme.Body, Theme.Muted);
         statusBody.Controls.Add(summary);
+        statusBody.Controls.Add(deviceTiles);
         sendStatus = Caption("", Theme.Small, Theme.Muted);
         statusBody.Controls.Add(sendStatus);
         Column.Controls.Add(statusCard);
@@ -54,6 +57,9 @@ class HomePage : Page
         Watch(h => shell.LatestChanged += h, h => shell.LatestChanged -= h, () => shell.OnUi(ShowLatest));
         Watch(h => shell.SendStatusChanged += h, h => shell.SendStatusChanged -= h, () => shell.OnUi(() => sendStatus.Text = shell.SendStatus));
         sendStatus.Text = shell.SendStatus;
+        refresh.Tick += (_, _) => RefreshStatus(); // Online/offline changes with time as well.
+        refresh.Start();
+        Disposed += (_, _) => refresh.Dispose();
         RefreshStatus();
         ShowLatest();
     }
@@ -64,10 +70,17 @@ class HomePage : Page
         var sync = shell.Sync;
         dot.ForeColor = sync.Status switch { SyncState.Online => Theme.Online, SyncState.Connecting => Theme.Warning, _ => Theme.Danger };
         status.Text = sync.Status switch { SyncState.Online => "연결됨", SyncState.Connecting => "연결 중…", _ => "오프라인" };
-        int count = sync.State.Members.Count;
+        var members = sync.State.Members.OrderBy(m => m.Value.Name, StringComparer.CurrentCulture).ToList();
         string detail = sync.Status == SyncState.Offline ? sync.StatusText + "\n" : "";
-        summary.Text = detail + $"이 기기: {sync.State.Name} · 연결된 기기 {count}대";
-        startCard.Visible = count == 0;
+        summary.Text = detail + $"연결된 기기 {members.Count}대";
+        deviceTiles.SuspendLayout();
+        foreach (Control c in deviceTiles.Controls.Cast<Control>().ToList()) c.Dispose();
+        deviceTiles.Controls.Clear();
+        foreach (var (_, m) in members)
+            deviceTiles.Controls.Add(new DeviceTile(m.Name, m.Platform == "windows", sync.IsOnline(m), "마지막 활동 " + Theme.Ago(m.LastSeen)));
+        deviceTiles.Visible = members.Count > 0;
+        deviceTiles.ResumeLayout();
+        startCard.Visible = members.Count == 0;
     }
 
     void ShowLatest()

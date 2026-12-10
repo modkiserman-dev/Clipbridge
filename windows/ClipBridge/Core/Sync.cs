@@ -18,6 +18,10 @@ public sealed class Sync : IAsyncDisposable
     CancellationTokenSource? round;
     Task? loop;
     volatile bool needHello = true;
+    long lastAnswer;
+    /// <summary>A device counts as online when it was heard from within this time (devices say hello every 4 minutes).</summary>
+    public static readonly TimeSpan OnlineWindow = TimeSpan.FromMinutes(10);
+    static readonly TimeSpan HeartbeatInterval = TimeSpan.FromMinutes(4);
 
     public DeviceState State { get; }
     public SyncState Status { get; private set; } = SyncState.Connecting;
@@ -55,7 +59,8 @@ public sealed class Sync : IAsyncDisposable
             try
             {
                 Set(SyncState.Connecting, failures == 0 ? "연결 중" : "다시 연결 중");
-                if (needHello) { needHello = false; try { await SendHello(current.Token); } catch { needHello = true; throw; } }
+                if (needHello) { needHello = false; try { await SendHello(current.Token, ask: true); } catch { needHello = true; throw; } }
+                _ = Heartbeat(current.Token);
                 string since = State.Cursor ?? "12h";
                 var subscription = relay.Subscribe(group.Server, group.Topic, since, async ev =>
                 {
@@ -78,9 +83,26 @@ public sealed class Sync : IAsyncDisposable
                 Set(SyncState.Offline, $"오프라인 · {wait}초 후 다시 연결 ({Short(e)})");
                 try { await Task.Delay(TimeSpan.FromSeconds(wait), lifetime.Token); } catch { return; }
             }
-            finally { round = null; current.Dispose(); }
+            finally { round = null; try { current.Cancel(); } catch { } current.Dispose(); }
         }
     }
+
+    /// <summary>Says hello every few minutes so the other devices can show this one as online.</summary>
+    async Task Heartbeat(CancellationToken cancellation)
+    {
+        try
+        {
+            while (!cancellation.IsCancellationRequested)
+            {
+                await Task.Delay(HeartbeatInterval, cancellation);
+                try { await SendHello(cancellation); } catch (Exception e) when (e is not OperationCanceledException) { }
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    /// <summary>True when the device was heard from recently and this device is connected.</summary>
+    public bool IsOnline(Member member) => Status == SyncState.Online && Crypto.Now - member.LastSeen < (long)OnlineWindow.TotalMilliseconds;
 
     static string Short(Exception e) => e is HttpRequestException ? "인터넷 연결 확인" : e.Message;
 
@@ -111,7 +133,13 @@ public sealed class Sync : IAsyncDisposable
                 case "hello":
                     bool known = State.Members.Any(x => x.Key == m.From);
                     State.SeeMember(m.From, m.Name ?? "", m.Platform, m.Pub);
-                    if (!known && m.Time > startedAt - 600_000) await SendHello(cancellation); // Introduce ourselves to a new member.
+                    bool fresh = m.Time > Crypto.Now - 600_000;
+                    // Introduce ourselves to a new member, and answer a device that just came online.
+                    if ((!known && m.Time > startedAt - 600_000) || (m.Ask == true && fresh && Crypto.Now - Interlocked.Read(ref lastAnswer) > 20_000))
+                    {
+                        Interlocked.Exchange(ref lastAnswer, Crypto.Now);
+                        await SendHello(cancellation);
+                    }
                     break;
                 case "leave":
                     State.RemoveMember(m.From);
@@ -164,10 +192,10 @@ public sealed class Sync : IAsyncDisposable
         finally { CryptographicOperations.ZeroMemory(shared); }
     }
 
-    Task SendHello(CancellationToken cancellation)
+    Task SendHello(CancellationToken cancellation, bool ask = false)
     {
         var g = State.Group;
-        var m = new Message { Type = "hello", From = State.DeviceId, Name = State.Name, Platform = platform, Pub = State.Public, Time = Crypto.Now };
+        var m = new Message { Type = "hello", From = State.DeviceId, Name = State.Name, Platform = platform, Pub = State.Public, Time = Crypto.Now, Ask = ask ? true : null };
         return relay.Publish(g.Server, g.Topic, Protocol.Encode(m, g.EncKey, Protocol.MsgAad), null, cancellation);
     }
 
