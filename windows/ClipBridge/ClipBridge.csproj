@@ -7,7 +7,7 @@
     <Nullable>enable</Nullable>
     <AssemblyName>ClipBridge</AssemblyName>
     <RootNamespace>ClipBridge</RootNamespace>
-    <Version>1.0.0</Version>
+    <Version>0.1.0</Version>
     <Product>ClipBridge</Product>
     <Company>ClipBridge</Company>
     <Description>PC와 Android 기기 사이의 클립보드 공유</Description>

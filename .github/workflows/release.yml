@@ -1,14 +1,38 @@
 name: Release
 
+# A release is made when VERSION changes on main (or a v*.*.* tag is pushed).
 on:
   push:
+    branches: [main]
+    paths: [VERSION]
     tags: ['v*.*.*']
+  workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      skip: ${{ steps.v.outputs.skip }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then v="${GITHUB_REF_NAME#v}"; else v="$(tr -d '[:space:]' < VERSION)"; fi
+          echo "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "::error::bad version '$v'"; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          if gh release view "v$v" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::notice::v$v is already released"; echo "skip=true" >> "$GITHUB_OUTPUT"
+          else echo "skip=false" >> "$GITHUB_OUTPUT"; fi
+
   windows:
+    needs: version
+    if: needs.version.outputs.skip != 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -18,7 +42,7 @@ jobs:
       - name: Publish single-file exe
         shell: pwsh
         run: |
-          $version = '${{ github.ref_name }}'.TrimStart('v')
+          $version = '${{ needs.version.outputs.version }}'
           dotnet publish windows/ClipBridge/ClipBridge.csproj -c Release -o out -p:Version=$version
       - name: Self-test
         shell: pwsh
@@ -32,6 +56,8 @@ jobs:
           path: out/ClipBridge.exe
 
   android:
+    needs: version
+    if: needs.version.outputs.skip != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -47,12 +73,13 @@ jobs:
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
           if [ -z "$KEYSTORE_BASE64" ]; then echo "::error::ANDROID_KEYSTORE_BASE64 secret is missing"; exit 1; fi
           export ANDROID_KEY_ALIAS=clipbridge ANDROID_KEY_PASSWORD="$ANDROID_KEYSTORE_PASSWORD"
           echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
           export ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/release.jks"
-          gradle --no-daemon testReleaseUnitTest assembleRelease -PappVersion="${GITHUB_REF_NAME#v}"
+          gradle --no-daemon testReleaseUnitTest assembleRelease -PappVersion="$VERSION"
           cp app/build/outputs/apk/release/app-release.apk ../ClipBridge.apk
           rm -f "$RUNNER_TEMP/release.jks"
       - uses: actions/upload-artifact@v4
@@ -61,7 +88,7 @@ jobs:
           path: ClipBridge.apk
 
   publish:
-    needs: [windows, android]
+    needs: [version, windows, android]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -72,10 +99,11 @@ jobs:
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: v${{ needs.version.outputs.version }}
         run: |
           cd dist
           sha256sum ClipBridge.exe ClipBridge.apk > SHA256SUMS.txt
           cat SHA256SUMS.txt
-          notes="../docs/release-notes/${GITHUB_REF_NAME}.md"
+          notes="../docs/release-notes/${TAG}.md"
           if [ -f "$notes" ]; then flags=(--notes-file "$notes"); else flags=(--generate-notes); fi
-          gh release create "$GITHUB_REF_NAME" ClipBridge.exe ClipBridge.apk SHA256SUMS.txt --title "ClipBridge ${GITHUB_REF_NAME#v}" "${flags[@]}"
+          gh release create "$TAG" ClipBridge.exe ClipBridge.apk SHA256SUMS.txt --target "$GITHUB_SHA" --title "ClipBridge ${TAG#v}" "${flags[@]}"
