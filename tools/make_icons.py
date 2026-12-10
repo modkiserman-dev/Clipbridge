@@ -5,15 +5,23 @@ import os, sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 S = 1024
 
-# The original ClipBridge icon (from the first version): a white bracket and an arrow on blue, on a 108-unit canvas.
+# The original ClipBridge icon (from the first version), redrawn with a sharp arrow tip: a white frame and an arrow on blue,
+# on a 108-unit canvas. The arrow wings run at 45 degrees, and the frame ends are cut parallel to the wing edge they
+# face, leaving an even gap of 4 units.
 BLUE = (0x35, 0x5D, 0xE8, 255)
+G = 4 * 2 ** 0.5  # A 4-unit gap measured across a 45-degree cut.
 SHAPES = [
-    [(27, 22), (65, 22), (65, 30), (35, 30), (35, 78), (73, 78), (73, 53), (81, 53), (81, 86), (27, 86)],
-    [(43, 40), (80, 40), (80, 48), (43, 48)],
-    [(63, 29), (81, 44), (63, 59), (58, 53), (69, 44), (58, 35)],
+    # Frame (8 wide, outer box 27..81 x 22..86). Top end cut along x+y = 93-G, right end along x+y = 125+G.
+    [(27, 22), (93 - G - 22, 22), (93 - G - 30, 30), (35, 30), (35, 78), (73, 78), (73, 125 + G - 73), (81, 125 + G - 81), (81, 86), (27, 86)],
+    # Shaft, ending inside the arrow head.
+    [(43, 40), (71, 40), (71, 48), (43, 48)],
+    # Head: tip at (81, 44), wings 8 wide.
+    [(65, 28), (81, 44), (65, 60), (65 - G, 60 - G), (81 - 2 * G, 44), (65 - G, 28 + G)],
 ]
+# Android launchers mask the adaptive foreground to a circle or squircle inside the middle 66 units: shrink it to fit.
+SAFE_SCALE = 0.74
 
-def draw(size=S, background=True, cutout=False, rounded=False):
+def draw(size=S, background=True, cutout=False, rounded=False, scale=1.0):
     img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
     if background:
@@ -23,7 +31,7 @@ def draw(size=S, background=True, cutout=False, rounded=False):
             d.rectangle([0, 0, S, S], fill=BLUE)
     k = S / 108
     for shape in SHAPES:
-        d.polygon([(x * k, y * k) for x, y in shape], fill=(255, 255, 255, 255))
+        d.polygon([((54 + (x - 54) * scale) * k, (54 + (y - 54) * scale) * k) for x, y in shape], fill=(255, 255, 255, 255))
     return img.resize((size, size), Image.LANCZOS)
 
 def main():
@@ -36,8 +44,8 @@ def main():
         folder = os.path.join(res, "mipmap-" + name)
         os.makedirs(folder, exist_ok=True)
         draw(px, rounded=True).save(os.path.join(folder, "ic_launcher.png"))
-        # Adaptive icon foreground: the shapes already sit inside the 108-unit canvas, as in the original.
-        draw(int(px * 108 / 48), background=False).save(os.path.join(folder, "ic_launcher_foreground.png"))
+        # Adaptive icon foreground, shrunk into the safe zone so the launcher mask does not cut the frame.
+        draw(int(px * 108 / 48), background=False, scale=SAFE_SCALE).save(os.path.join(folder, "ic_launcher_foreground.png"))
     # Small monochrome notification icon.
     for name, px in {"mdpi": 24, "hdpi": 36, "xhdpi": 48, "xxhdpi": 72, "xxxhdpi": 96}.items():
         folder = os.path.join(res, "drawable-" + name)
