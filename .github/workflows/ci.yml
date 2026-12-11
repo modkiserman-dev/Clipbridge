@@ -43,6 +43,16 @@ jobs:
           Invoke-WebRequest https://github.com/modkiserman-dev/Clipbridge/releases/download/v0.2.0/ClipBridge.exe -OutFile old.exe
           Smoke "old.exe" "0.2.0"
           Smoke "out/ClipBridge.exe" "after 0.2.0"
+      - name: Pictures of the pages
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath out/ClipBridge.exe -ArgumentList '--screenshots', "$PWD\shots" -PassThru
+          if (-not $p.WaitForExit(60000)) { Stop-Process -Id $p.Id -Force }
+          Get-ChildItem shots
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-screenshots
+          path: shots
       - uses: actions/upload-artifact@v4
         with:
           name: ClipBridge-windows
