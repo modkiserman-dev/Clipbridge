@@ -61,7 +61,7 @@ class MainActivity : ComponentActivity() {
         if (app.settings.checkUpdates) app.scope.launch {
             try {
                 val r = Updater.check(BuildConfig.VERSION_NAME)
-                if (r != null && r.tag != app.settings.skippedVersion) app.update.value = r
+                if (r != null) { app.update.value = r; app.updatePrompt.value = r.tag != app.settings.skippedVersion }
             } catch (_: Exception) { }
         }
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
@@ -90,6 +90,10 @@ fun Shell(app: App, page: MutableState<Page>) {
     val snackbar = remember { SnackbarHostState() }
     val toast: (String) -> Unit = { msg -> scope.launch { snackbar.currentSnackbarData?.dismiss(); snackbar.showSnackbar(msg) } }
 
+    val update by app.update.collectAsState()
+    val prompt by app.updatePrompt.collectAsState()
+    val uri = androidx.compose.ui.platform.LocalUriHandler.current
+
     BackHandler(enabled = drawer.isOpen || page.value != Page.Home) {
         if (drawer.isOpen) scope.launch { drawer.close() } else page.value = Page.Home
     }
@@ -103,6 +107,7 @@ fun Shell(app: App, page: MutableState<Page>) {
         Page.entries.forEach { p ->
             NavigationDrawerItem(
                 label = { Text(p.title) },
+                badge = { if (p == Page.Settings && update != null) Badge { Text("N") } },
                 icon = { Icon(p.icon, contentDescription = null) },
                 selected = page.value == p,
                 onClick = { page.value = p; scope.launch { drawer.close() } },
@@ -119,7 +124,15 @@ fun Shell(app: App, page: MutableState<Page>) {
                 TopAppBar(
                     title = { Text(page.value.title) },
                     navigationIcon = {
-                        if (!wide) IconButton(onClick = { scope.launch { drawer.open() } }) { Icon(Icons.Filled.Menu, contentDescription = "메뉴") }
+                        if (!wide) IconButton(onClick = { scope.launch { drawer.open() } }) {
+                            BadgedBox(badge = { if (update != null) Badge() }) { Icon(Icons.Filled.Menu, contentDescription = "메뉴") }
+                        }
+                    },
+                    actions = {
+                        // After "나중에", this small mark is the only reminder that a new version exists.
+                        if (update != null && !prompt) IconButton(onClick = { app.updatePrompt.value = true }) {
+                            BadgedBox(badge = { Badge() }) { Icon(Icons.Filled.SystemUpdate, contentDescription = "새 버전 있음") }
+                        }
                     },
                 )
             },
@@ -130,6 +143,27 @@ fun Shell(app: App, page: MutableState<Page>) {
                     Page.Home -> HomeScreen(app, toast) { page.value = it }
                     Page.History -> HistoryScreen(app, toast)
                     Page.Settings -> SettingsScreen(app, toast)
+                }
+                val r = update
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = r != null && prompt,
+                    enter = androidx.compose.animation.slideInVertically { -it } + androidx.compose.animation.fadeIn(),
+                    exit = androidx.compose.animation.slideOutVertically { -it } + androidx.compose.animation.fadeOut(),
+                    modifier = Modifier.align(androidx.compose.ui.Alignment.TopCenter).padding(12.dp).widthIn(max = 560.dp),
+                ) {
+                    if (r != null) ElevatedCard(
+                        colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                        elevation = CardDefaults.elevatedCardElevation(defaultElevation = 8.dp),
+                    ) {
+                        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("새 버전 ${r.version}이(가) 있습니다", fontWeight = FontWeight.Bold)
+                            Text("내려받은 APK를 열어 설치하면 지금 앱 위에 업데이트됩니다. 연결과 기록은 그대로 남습니다.", style = MaterialTheme.typography.bodyMedium)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(onClick = { app.updatePrompt.value = false; uri.openUri(r.apkUrl ?: r.page) }) { Text("업데이트") }
+                                TextButton(onClick = { app.settings.skippedVersion = r.tag; app.updatePrompt.value = false }) { Text("나중에") }
+                            }
+                        }
+                    }
                 }
             }
         }

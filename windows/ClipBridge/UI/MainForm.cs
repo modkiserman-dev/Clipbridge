@@ -24,6 +24,8 @@ public sealed class MainForm : Form
     int queued;
     bool exiting, dark;
     ReleaseInfo? available;
+    /// <summary>The received file that the last notification is about; clicking it shows the file.</summary>
+    string? toastFile;
 
     public Sync Sync { get; }
     public History History { get; }
@@ -63,6 +65,7 @@ public sealed class MainForm : Form
         Theme.Use(dark);
         BuildLayout();
         BuildTray();
+        EnableDrop(this);
 
         Sync.Received += OnReceived;
         Sync.StatusChanged += () => OnUi(UpdateStatus);
@@ -158,11 +161,16 @@ public sealed class MainForm : Form
         var menu = new ContextMenuStrip();
         menu.Items.Add("열기", null, (_, _) => ShowFromTray());
         menu.Items.Add("클립보드 기록", null, (_, _) => { ShowFromTray(); Navigate("history"); });
+        menu.Items.Add("파일 보내기…", null, (_, _) => ChooseFilesToSend());
+        menu.Items.Add("받은 파일 폴더 열기", null, (_, _) => FileTransfer.OpenFolder());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("종료", null, (_, _) => ExitApp());
         tray.ContextMenuStrip = menu;
         tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) ShowFromTray(); };
-        tray.BalloonTipClicked += (_, _) => ShowFromTray();
+        tray.BalloonTipClicked += (_, _) =>
+        {
+            if (toastFile != null) FileTransfer.Reveal(toastFile); else ShowFromTray();
+        };
     }
 
     public void Navigate(string key)
@@ -224,6 +232,61 @@ public sealed class MainForm : Form
         ignoreSequence = WindowsClipboard.Sequence; // Do not send whatever was copied before the app started.
         Sync.Start();
         if (Settings.CheckUpdates) _ = CheckForUpdates(manual: false);
+        FileTransfer.RegisterSendTo();
+        SendQueuedFiles();
+    }
+
+    /// <summary>Sends files handed over from Explorer's "Send to" menu.</summary>
+    public void SendQueuedFiles()
+    {
+        var paths = FileTransfer.TakeQueued();
+        if (paths.Count > 0) SendFiles(paths);
+    }
+
+    /// <summary>Queues files for every connected device. Problems (folders, files over 14 MB) are shown together.</summary>
+    public void SendFiles(IEnumerable<string> paths)
+    {
+        var problems = new List<string>();
+        int count = 0;
+        foreach (string path in paths)
+        {
+            try
+            {
+                var (mime, data, name) = FileTransfer.Read(path);
+                if (Sync.State.Members.Count == 0) throw new InvalidOperationException("연결된 기기가 없습니다.");
+                Enqueue(new Clip(Guid.NewGuid().ToString(), Sync.State.DeviceId, Sync.State.Name, Crypto.Now, mime, data, name));
+                count++;
+            }
+            catch (Exception e) { problems.Add(e.Message); }
+        }
+        if (problems.Count > 0)
+            MessageBox.Show(Visible ? this : null, string.Join("\n", problems.Distinct().Take(10)), count > 0 ? $"{count}개는 보내고, 일부는 보내지 못했습니다" : "파일을 보내지 못했습니다", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+    }
+
+    public void ChooseFilesToSend()
+    {
+        using var dialog = new OpenFileDialog { Title = "연결된 기기로 보낼 파일", Multiselect = true, Filter = "모든 파일|*.*" };
+        if (dialog.ShowDialog(Visible ? this : null) == DialogResult.OK) SendFiles(dialog.FileNames);
+    }
+
+    /// <summary>Lets files be dropped anywhere on the window, including controls added later.</summary>
+    void EnableDrop(Control control)
+    {
+        control.AllowDrop = true;
+        control.DragEnter += OnDragEnter;
+        control.DragDrop += OnDragDrop;
+        control.ControlAdded += (_, e) => { if (e.Control != null) EnableDrop(e.Control); };
+        foreach (Control child in control.Controls) EnableDrop(child);
+    }
+
+    void OnDragEnter(object? sender, DragEventArgs e)
+    {
+        e.Effect = e.Data?.GetDataPresent(DataFormats.FileDrop) == true ? DragDropEffects.Copy : DragDropEffects.None;
+    }
+
+    void OnDragDrop(object? sender, DragEventArgs e)
+    {
+        if (e.Data?.GetData(DataFormats.FileDrop) is string[] files && files.Length > 0) BeginInvoke(() => SendFiles(files));
     }
 
     protected override void OnShown(EventArgs e)
@@ -285,8 +348,9 @@ public sealed class MainForm : Form
         base.WndProc(ref m);
     }
 
-    public void Toast(string title, string text)
+    public void Toast(string title, string text, string? file = null)
     {
+        toastFile = file;
         if (!Settings.ShowNotifications && title != "ClipBridge가 계속 실행 중입니다") return;
         tray.ShowBalloonTip(3000, title, text, ToolTipIcon.None);
     }
@@ -314,7 +378,7 @@ public sealed class MainForm : Form
 
     void Remember(Clip clip, string origin)
     {
-        if (!Settings.SaveHistory) return;
+        if (!Settings.SaveHistory || clip.IsFile) return;
         var item = History.Add(clip, origin);
         if (item != null) { Latest = item; LatestChanged?.Invoke(); }
     }
@@ -326,6 +390,16 @@ public sealed class MainForm : Form
         {
             try
             {
+                if (clip.IsFile)
+                {
+                    // Files are saved, never put on the clipboard. Ones that arrived while this PC was off are saved too.
+                    string path = FileTransfer.Save(clip);
+                    AppPaths.WriteLog($"파일 저장: {path}");
+                    Toast($"{clip.FromName}에서 파일 받음", $"{Path.GetFileName(path)} · 다운로드\\ClipBridge 폴더에 저장했습니다. 눌러서 보기", path);
+                    SetSendStatus($"{DateTime.Now:HH:mm:ss} 파일을 받았습니다: {Path.GetFileName(path)}");
+                    done.TrySetResult();
+                    return;
+                }
                 Remember(clip, clip.FromName);
                 if (live)
                 {
@@ -362,6 +436,8 @@ public sealed class MainForm : Form
         try { content = WindowsClipboard.Read(); }
         catch (Exception e) { AppPaths.WriteLog("클립보드 읽기 실패: " + e.Message); return; }
         if (content == null) return;
+        // Something just received from another device (re-set by a clipboard tool, for example) is not sent back.
+        if (Sync.JustReceived(content.Value.Mime, content.Value.Data)) return;
         try { Protocol.ValidateContent(content.Value.Mime, content.Value.Data); }
         catch (Exception e) { SetSendStatus("보내지 않음: " + e.Message); return; }
         var clip = new Clip(Guid.NewGuid().ToString(), Sync.State.DeviceId, Sync.State.Name, Crypto.Now, content.Value.Mime, content.Value.Data);
@@ -382,12 +458,12 @@ public sealed class MainForm : Form
         await foreach (var clip in outbox.Reader.ReadAllAsync())
         {
             int waiting = Volatile.Read(ref queued) - 1;
-            string kind = Protocol.IsImage(clip.Mime) ? "이미지" : "텍스트";
+            string kind = clip.IsFile ? "파일" : Protocol.IsImage(clip.Mime) ? "이미지" : "텍스트";
             OnUi(() => SetSendStatus($"{kind} 보내는 중…" + (waiting > 0 ? $" (대기 {waiting}개)" : "")));
             Exception? error = null;
             for (int attempt = 0; attempt < 3; attempt++)
             {
-                try { await Sync.Send(clip.Mime, clip.Data, default, clip.Id); error = null; break; }
+                try { await Sync.Send(clip.Mime, clip.Data, default, clip.Id, clip.FileName); error = null; break; }
                 catch (Exception e) { error = e; AppPaths.WriteLog("보내기 실패: " + e.Message); await Task.Delay(TimeSpan.FromSeconds(2 + attempt * 3)); }
             }
             Interlocked.Decrement(ref queued);

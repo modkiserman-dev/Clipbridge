@@ -34,8 +34,26 @@ def draw(size=S, background=True, cutout=False):
     d.polygon([(334, 660), (414, 600), (414, 720)], fill=blue)
     return img.resize((size, size), Image.LANCZOS)
 
+def desktop_icon(zoom=1.25):
+    """Windows icon: the blue square fills the whole canvas and the clipboard is drawn larger, so it is not
+    smaller than other apps' icons on the taskbar."""
+    img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    grad = Image.new("RGBA", (S, S))
+    gd = ImageDraw.Draw(grad)
+    for y in range(S):
+        t = y / S
+        gd.line([(0, y), (S, y)], fill=(int(59 + (29 - 59) * t), int(130 + (78 - 130) * t), int(246 + (216 - 246) * t), 255))
+    mask = Image.new("L", (S, S), 0)
+    ImageDraw.Draw(mask).rounded_rectangle([0, 0, S - 1, S - 1], radius=200, fill=255)
+    img.paste(grad, (0, 0), mask)
+    glyph = draw(background=False)
+    n = int(S * zoom)
+    glyph = glyph.resize((n, n), Image.LANCZOS)
+    img.alpha_composite(glyph, ((S - n) // 2, (S - n) // 2 + 8))
+    return img
+
 def main():
-    big = draw()
+    big = desktop_icon()
     ico = os.path.join(ROOT, "windows", "ClipBridge", "Assets", "app.ico")
     big.save(ico, sizes=[(16, 16), (20, 20), (24, 24), (32, 32), (40, 40), (48, 48), (64, 64), (128, 128), (256, 256)])
     big.resize((512, 512), Image.LANCZOS).save(os.path.join(ROOT, "docs", "icon.png"))

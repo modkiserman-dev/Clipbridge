@@ -109,6 +109,8 @@ public sealed record Message
     public string? Box { get; init; }
     /// <summary>On a hello: asks the others to answer with their own hello, so they show as online right away.</summary>
     public bool? Ask { get; init; }
+    /// <summary>On a clip: the file name when the clip is a file (PDF and so on) rather than clipboard content.</summary>
+    public string? File { get; init; }
 }
 
 public static class Protocol
@@ -135,10 +137,15 @@ public static class Protocol
 
     public static string BlobAad(string id) => "ClipBridge/v1/blob:" + id;
 
-    /// <summary>Validates clip content before it is shown or put on the clipboard.</summary>
-    public static void ValidateContent(string mime, byte[] raw)
+    /// <summary>Validates clip content before it is shown or put on the clipboard. Files (with a name) may have any type.</summary>
+    public static void ValidateContent(string mime, byte[] raw, string? fileName = null)
     {
         if (raw.Length == 0 || raw.Length > MaxData) throw new InvalidDataException("크기가 올바르지 않습니다. 최대 14 MiB입니다.");
+        if (fileName != null)
+        {
+            if (CleanFileName(fileName) != fileName || CleanMime(mime) != mime) throw new InvalidDataException("파일 이름이나 형식이 올바르지 않습니다.");
+            return;
+        }
         if (mime == "text/plain") { _ = new UTF8Encoding(false, true).GetString(raw); return; }
         var (w, h) = mime switch
         {
@@ -150,6 +157,40 @@ public static class Protocol
     }
 
     public static bool IsImage(string mime) => mime is "image/png" or "image/jpeg";
+
+    /// <summary>A safe file name: no folders, no characters Windows or Android refuse, at most 120 characters.</summary>
+    public static string CleanFileName(string? name)
+    {
+        var b = new StringBuilder();
+        foreach (char c in Path.GetFileName((name ?? "").Replace('\\', '/')).Trim())
+            if (!char.IsControl(c) && "<>:\"/\\|?*".IndexOf(c) < 0) b.Append(c);
+        string s = b.ToString().Trim().TrimEnd('.', ' ');
+        if (s.Length > 120)
+        {
+            string ext = Path.GetExtension(s);
+            if (ext.Length > 16) ext = "";
+            s = s[..(120 - ext.Length)].TrimEnd('.', ' ') + ext;
+        }
+        return s.Length == 0 || s.Trim('.').Length == 0 ? "파일" : s;
+    }
+
+    /// <summary>A plain "type/subtype" content type, or application/octet-stream.</summary>
+    public static string CleanMime(string? mime)
+    {
+        string m = (mime ?? "").Trim().ToLowerInvariant();
+        bool ok = m.Length is > 2 and <= 100 && m.Count(c => c == '/') == 1 && m[0] != '/' && m[^1] != '/'
+            && m.All(c => char.IsAsciiLetterOrDigit(c) || "/.+-_".IndexOf(c) >= 0);
+        return ok ? m : "application/octet-stream";
+    }
+
+    /// <summary>Identifies content regardless of who sent it, so a clip that comes back from another device is recognized.
+    /// Text ignores line-ending differences and trailing white space.</summary>
+    public static string EchoKey(string mime, byte[] data, string? fileName = null)
+    {
+        if (fileName == null && mime == "text/plain")
+            return "t:" + Crypto.Sha(Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(data).Replace("\r\n", "\n").Replace('\r', '\n').TrimEnd()));
+        return (fileName == null ? "b:" : "f:") + Crypto.Sha(data);
+    }
 
     /// <summary>Recognizes PNG and JPEG data by their signatures.</summary>
     public static string? ImageMime(byte[] raw) =>
@@ -185,7 +226,8 @@ public static class Protocol
 }
 
 /// <summary>Clip content after decryption.</summary>
-public sealed record Clip(string Id, string From, string FromName, long Time, string Mime, byte[] Data)
+public sealed record Clip(string Id, string From, string FromName, long Time, string Mime, byte[] Data, string? FileName = null)
 {
     public string AsText() => Encoding.UTF8.GetString(Data);
+    public bool IsFile => FileName != null;
 }

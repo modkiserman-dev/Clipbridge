@@ -55,6 +55,8 @@ data class Message(
     val box: String? = null,
     /** On a hello: asks the others to answer with their own hello, so they show as online right away. */
     val ask: Boolean? = null,
+    /** On a clip: the file name when the clip is a file (PDF and so on) rather than clipboard content. */
+    val file: String? = null,
 ) {
     fun toJson(): JSONObject {
         val o = JSONObject().put("type", type)
@@ -75,6 +77,7 @@ data class Message(
         nonce?.let { o.put("nonce", it) }
         box?.let { o.put("box", it) }
         ask?.let { o.put("ask", it) }
+        file?.let { o.put("file", it) }
         return o
     }
 
@@ -91,6 +94,7 @@ data class Message(
             removed = o.optJSONArray("removed")?.let { a -> (0 until a.length()).map { a.getString(it) } },
             nonce = o.str("nonce"), box = o.str("box"),
             ask = if (o.has("ask") && !o.isNull("ask")) o.getBoolean("ask") else null,
+            file = o.str("file"),
         )
     }
 }
@@ -110,9 +114,13 @@ object Protocol {
         return Message.fromJson(JSONObject(String(Crypto.open(key, Crypto.fromB64(text.trim()), aad), Charsets.UTF_8)))
     }
 
-    /** Checks clip content before it is shown or put on the clipboard. */
-    fun validateContent(mime: String, raw: ByteArray) {
+    /** Checks clip content before it is shown or put on the clipboard. Files (with a name) may have any type. */
+    fun validateContent(mime: String, raw: ByteArray, fileName: String? = null) {
         require(raw.isNotEmpty() && raw.size <= MAX_DATA) { "크기가 올바르지 않습니다. 최대 14 MiB입니다." }
+        if (fileName != null) {
+            require(cleanFileName(fileName) == fileName && cleanMime(mime) == mime) { "파일 이름이나 형식이 올바르지 않습니다." }
+            return
+        }
         val (w, h) = when (mime) {
             "text/plain" -> { Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(raw)); return }
             "image/png" -> pngSize(raw)
@@ -123,6 +131,35 @@ object Protocol {
     }
 
     fun isImage(mime: String) = mime == "image/png" || mime == "image/jpeg"
+
+    /** A safe file name: no folders, no characters Windows or Android refuse, at most 120 characters. Same rules as the PC app. */
+    fun cleanFileName(name: String?): String {
+        val base = (name ?: "").replace('\\', '/').substringAfterLast('/')
+        val b = StringBuilder()
+        for (c in base.trim()) if (!c.isISOControl() && "<>:\"/\\|?*".indexOf(c) < 0) b.append(c)
+        var s = b.toString().trim().trimEnd('.', ' ')
+        if (s.length > 120) {
+            var ext = s.substringAfterLast('.', "").let { if (it.isEmpty()) "" else ".$it" }
+            if (ext.length > 16 || ext.length >= s.length) ext = ""
+            s = s.substring(0, 120 - ext.length).trimEnd('.', ' ') + ext
+        }
+        return if (s.isEmpty() || s.trim('.').isEmpty()) "파일" else s
+    }
+
+    /** A plain "type/subtype" content type, or application/octet-stream. */
+    fun cleanMime(mime: String?): String {
+        val m = (mime ?: "").trim().lowercase()
+        val ok = m.length in 3..100 && m.count { it == '/' } == 1 && !m.startsWith("/") && !m.endsWith("/") &&
+            m.all { (it in 'a'..'z') || (it in '0'..'9') || "/.+-_".indexOf(it) >= 0 }
+        return if (ok) m else "application/octet-stream"
+    }
+
+    /** Identifies content regardless of who sent it, so a clip that comes back from another device is recognized. */
+    fun echoKey(mime: String, data: ByteArray, fileName: String? = null): String {
+        if (fileName == null && mime == "text/plain")
+            return "t:" + Crypto.sha(String(data, Charsets.UTF_8).replace("\r\n", "\n").replace('\r', '\n').trimEnd().toByteArray())
+        return (if (fileName == null) "b:" else "f:") + Crypto.sha(data)
+    }
 
     /** Recognizes PNG and JPEG data by their signatures. */
     fun imageMime(raw: ByteArray): String? = when {
@@ -162,7 +199,8 @@ object Protocol {
 data class Member(val name: String, val platform: String, val pub: String?, val lastSeen: Long, val away: Boolean = false)
 
 /** Clip content after decryption. */
-class Clip(val id: String, val from: String, val fromName: String, val time: Long, val mime: String, val data: ByteArray) {
-    val isImage get() = Protocol.isImage(mime)
+class Clip(val id: String, val from: String, val fromName: String, val time: Long, val mime: String, val data: ByteArray, val fileName: String? = null) {
+    val isFile get() = fileName != null
+    val isImage get() = !isFile && Protocol.isImage(mime)
     fun text() = String(data, Charsets.UTF_8)
 }

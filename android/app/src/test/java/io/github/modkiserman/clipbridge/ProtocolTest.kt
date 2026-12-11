@@ -76,6 +76,19 @@ class ProtocolTest {
             syncB.send("text/plain", long.toByteArray())
             until("blob arrives") { synchronized(gotC) { gotC.any { it.text() == long } } }
 
+            val gotA = java.util.Collections.synchronizedList(mutableListOf<Clip>())
+            syncA.onReceived = { clip, _ -> gotA.add(clip) }
+            val pdf = "%PDF-1.4\n%%EOF".toByteArray()
+            syncA.send("application/pdf", pdf, fileName = "보고서.pdf")
+            until("file arrives with its name") { synchronized(gotB) { gotB.any { it.fileName == "보고서.pdf" && it.mime == "application/pdf" && it.data.contentEquals(pdf) } } }
+            syncA.send("text/plain", "되돌아오는 글\r\n".toByteArray())
+            until("echo text arrives") { synchronized(gotB) { gotB.any { it.text() == "되돌아오는 글\r\n" } } }
+            assertTrue(syncB.justReceived("text/plain", "되돌아오는 글\n".toByteArray()))
+            syncB.send("text/plain", "되돌아오는 글\n".toByteArray())
+            syncB.send("text/plain", "새 글".toByteArray())
+            until("new text arrives at A") { synchronized(gotA) { gotA.any { it.text() == "새 글" } } }
+            assertFalse("echo is not delivered back", synchronized(gotA) { gotA.any { it.text().startsWith("되돌아오는 글") } })
+
             fun bOnA() = syncA.isOnline(a.memberList.first { it.first == b.deviceId }.second)
             until("both online") { syncA.status.value.status == SyncStatus.Online && syncB.status.value.status == SyncStatus.Online }
             until("B shows online") { bOnA() }
@@ -97,6 +110,20 @@ class ProtocolTest {
         } finally {
             listOf(syncA, syncB, syncC).forEach { it.close() }
         }
+    }
+
+    @Test fun fileNamesAndTypes() {
+        assertEquals("evil.exe", Protocol.cleanFileName("..\\..\\Windows\\evil?.exe"))
+        assertEquals("파일", Protocol.cleanFileName("..."))
+        assertEquals("보고서 최종.pdf", Protocol.cleanFileName("  보고서 최종.pdf  "))
+        val long = "가".repeat(200) + ".pdf"
+        assertEquals(120, Protocol.cleanFileName(long).length)
+        assertTrue(Protocol.cleanFileName(long).endsWith(".pdf"))
+        assertEquals("application/pdf", Protocol.cleanMime("Application/PDF"))
+        assertEquals("application/octet-stream", Protocol.cleanMime("text/html; charset=utf-8"))
+        Protocol.validateContent("application/pdf", byteArrayOf(1, 2, 3), "a.pdf")
+        assertThrows(IllegalArgumentException::class.java) { Protocol.validateContent("application/pdf", byteArrayOf(1), "a/../b.pdf") }
+        assertThrows(IllegalArgumentException::class.java) { Protocol.validateContent("application/pdf", byteArrayOf(1)) }
     }
 
     @Test fun jpegSizeAndType() {

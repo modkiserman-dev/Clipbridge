@@ -104,6 +104,21 @@ public static class Updater
         Process.Start(new ProcessStartInfo(current, "--updated") { UseShellExecute = false });
     }
 
+    [System.Runtime.InteropServices.DllImport("shell32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    static extern void SHChangeNotify(int eventId, uint flags, string? item1, IntPtr item2);
+
+    /// <summary>After an update, tells Explorer to redraw this exe's icon instead of showing the cached old one.</summary>
+    public static void RefreshShellIcon(bool flush)
+    {
+        try
+        {
+            string? exe = Environment.ProcessPath;
+            if (exe != null) SHChangeNotify(0x00002000 /* SHCNE_UPDATEITEM */, 0x0005 /* SHCNF_PATHW */, exe, IntPtr.Zero);
+            if (flush) SHChangeNotify(0x08000000 /* SHCNE_ASSOCCHANGED */, 0x1000 /* SHCNF_FLUSH */, null, IntPtr.Zero);
+        }
+        catch (Exception e) { AppPaths.WriteLog("아이콘 새로 고침 실패: " + e.Message); }
+    }
+
     public static void CleanupOld()
     {
         string? current = Environment.ProcessPath;
