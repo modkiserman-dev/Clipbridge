@@ -37,10 +37,12 @@ class ShareActivity : ComponentActivity() {
                     if (phase == Phase.NoDevices) return@LaunchedEffect
                     phase = Phase.Sending
                     try {
-                        val (mime, data) = withContext(Dispatchers.IO) { read(share) }
-                        val id = java.util.UUID.randomUUID().toString()
-                        if (attempt == 0 && app.settings.saveHistory) app.history.add(io.github.modkiserman.clipbridge.core.Clip(id, app.state.deviceId, app.state.displayName, io.github.modkiserman.clipbridge.core.Crypto.now(), mime, data), "이 기기")
-                        app.sync.send(mime, data, id)
+                        val items = withContext(Dispatchers.IO) { read(share) }
+                        for ((mime, data, fileName) in items) {
+                            val id = java.util.UUID.randomUUID().toString()
+                            if (attempt == 0 && app.settings.saveHistory && fileName == null) app.history.add(io.github.modkiserman.clipbridge.core.Clip(id, app.state.deviceId, app.state.displayName, io.github.modkiserman.clipbridge.core.Crypto.now(), mime, data), "이 기기")
+                            app.sync.send(mime, data, id, fileName)
+                        }
                         phase = Phase.Done
                         delay(900)
                         finish()
@@ -80,12 +82,26 @@ class ShareActivity : ComponentActivity() {
         }
     }
 
-    private fun read(share: Intent): Pair<String, ByteArray> {
+    /** What was shared: one image goes to the other clipboards, other files (PDF and so on) or several items go as files. */
+    private fun read(share: Intent): List<Triple<String, ByteArray, String?>> {
         val type = share.type ?: ""
+        if (share.action == Intent.ACTION_SEND_MULTIPLE) {
+            val uris = IntentCompat.getParcelableArrayListExtra(share, Intent.EXTRA_STREAM, Uri::class.java)
+                ?: share.clipData?.let { c -> ArrayList((0 until c.itemCount).mapNotNull { c.getItemAt(it).uri }) } ?: arrayListOf()
+            require(uris.isNotEmpty()) { "보낼 파일이 없습니다." }
+            return uris.map { val (m, d, n) = Files.read(this, it); Triple(m, d, n) }
+        }
         val stream = IntentCompat.getParcelableExtra(share, Intent.EXTRA_STREAM, Uri::class.java) ?: share.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
-        if (type.startsWith("image/") && stream != null) return App.of(this).clipboard.readImage(stream)
+        if (stream != null) {
+            if (type.startsWith("image/")) {
+                val (m, d) = App.of(this).clipboard.readImage(stream)
+                return listOf(Triple(m, d, null))
+            }
+            val (m, d, n) = Files.read(this, stream)
+            return listOf(Triple(m, d, n))
+        }
         val text = share.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
-        if (!text.isNullOrEmpty()) return "text/plain" to text.toByteArray()
-        throw IllegalArgumentException("이미지 한 장이나 텍스트를 공유해 주세요.")
+        if (!text.isNullOrEmpty()) return listOf(Triple("text/plain", text.toByteArray(), null))
+        throw IllegalArgumentException("텍스트, 이미지나 파일을 공유해 주세요.")
     }
 }

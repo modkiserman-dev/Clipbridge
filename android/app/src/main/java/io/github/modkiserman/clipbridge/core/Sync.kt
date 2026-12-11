@@ -32,6 +32,8 @@ class Sync(private val relay: Relay, val state: DeviceState, private val platfor
     @Volatile private var needHello = true
     @Volatile private var lastAnswer = 0L
     @Volatile private var lastAsk = 0L
+    private val sentKeys = HashMap<String, Long>()
+    private val receivedKeys = HashMap<String, Long>()
     private val _status = MutableStateFlow(SyncState(SyncStatus.Connecting, "연결 중"))
     val status: StateFlow<SyncState> = _status
 
@@ -166,6 +168,13 @@ class Sync(private val relay: Relay, val state: DeviceState, private val platfor
                     // The sender asks when it has not heard from some devices lately: answer so it shows this one as online.
                     if (m.ask == true && m.time > Crypto.now() - 600_000) sendHello()
                     val clip = readClip(group, m, ev) ?: return
+                    val key = Protocol.echoKey(clip.mime, clip.data, clip.fileName)
+                    if (remembered(sentKeys, key)) {
+                        // Another device copied what this one sent and sent it back: nothing new here.
+                        log("되돌아온 항목은 무시했습니다 (${clip.fromName}).")
+                        return
+                    }
+                    remember(receivedKeys, key)
                     onReceived?.invoke(clip, m.time > startedAt - 120_000 && m.time > Crypto.now() - 600_000)
                 }
                 "rotate" -> applyRotation(group, m)
@@ -192,9 +201,19 @@ class Sync(private val relay: Relay, val state: DeviceState, private val platfor
             Crypto.open(group.encKey, packet, Protocol.blobAad(id))
         } else (m.text ?: "").toByteArray(Charsets.UTF_8)
         if (data.size.toLong() != m.size || Crypto.sha(data) != m.sha) throw SecurityException("수신한 내용의 무결성 검사에 실패했습니다.")
-        Protocol.validateContent(mime, data)
-        return Clip(id, m.from!!, Crypto.cleanName(m.name, "기기"), m.time, mime, data)
+        Protocol.validateContent(mime, data, m.file)
+        return Clip(id, m.from!!, Crypto.cleanName(m.name, "기기"), m.time, mime, data, m.file)
     }
+
+    private fun remember(keys: HashMap<String, Long>, key: String) = synchronized(keys) {
+        keys[key] = Crypto.now()
+        if (keys.size > 64) keys.entries.removeAll { Crypto.now() - it.value > ECHO_MS }
+    }
+
+    private fun remembered(keys: HashMap<String, Long>, key: String) = synchronized(keys) { (keys[key] ?: 0L) > Crypto.now() - ECHO_MS }
+
+    /** True when this content just arrived from another device, so copying it again should not send it back. */
+    fun justReceived(mime: String, data: ByteArray) = remembered(receivedKeys, Protocol.echoKey(mime, data))
 
     private fun applyRotation(group: Group, m: Message) {
         val wrapped = m.keys?.get(state.deviceId) ?: return
@@ -220,19 +239,20 @@ class Sync(private val relay: Relay, val state: DeviceState, private val platfor
     }
 
     /** Encrypts and sends a clip to every device in the group. */
-    suspend fun send(mime: String, data: ByteArray, id: String = UUID.randomUUID().toString()): Clip = withContext(Dispatchers.IO) {
-        Protocol.validateContent(mime, data)
+    suspend fun send(mime: String, data: ByteArray, id: String = UUID.randomUUID().toString(), fileName: String? = null): Clip = withContext(Dispatchers.IO) {
+        Protocol.validateContent(mime, data, fileName)
         val g = state.currentGroup
-        val inline = mime == "text/plain" && data.size <= Protocol.MAX_INLINE_TEXT
+        val inline = fileName == null && mime == "text/plain" && data.size <= Protocol.MAX_INLINE_TEXT
         val ask = needsCheck()
         val m = Message("clip", ask = if (ask) true else null, id = id, from = state.deviceId, name = state.displayName, time = Crypto.now(), mime = mime, size = data.size.toLong(),
-            sha = Crypto.sha(data), text = if (inline) String(data, Charsets.UTF_8) else null, blob = if (inline) null else true)
+            sha = Crypto.sha(data), text = if (inline) String(data, Charsets.UTF_8) else null, blob = if (inline) null else true, file = fileName)
         val blob = if (inline) null else Crypto.seal(g.encKey, data, Protocol.blobAad(id))
         val started = System.currentTimeMillis()
         relay.publish(g.server, g.topic, Protocol.encode(m, g.encKey, Protocol.MSG_AAD), blob)
-        log("보냄: $mime ${(blob?.size ?: data.size) / 1024} KB, 올리기 ${System.currentTimeMillis() - started} ms")
+        log("보냄: ${if (fileName != null) "파일 " else ""}$mime ${(blob?.size ?: data.size) / 1024} KB, 올리기 ${System.currentTimeMillis() - started} ms")
+        remember(sentKeys, Protocol.echoKey(mime, data, fileName))
         if (ask) expectAnswers()
-        Clip(id, state.deviceId, state.displayName, m.time, mime, data)
+        Clip(id, state.deviceId, state.displayName, m.time, mime, data, fileName)
     }
 
     fun invite() = PairInvite(relay, state)
@@ -297,6 +317,8 @@ class Sync(private val relay: Relay, val state: DeviceState, private val platfor
         /** Devices say hello every 4 minutes; one heard from within 10 minutes counts as online. */
         const val HEARTBEAT_MS = 4 * 60_000L
         const val FRESH_MS = 10 * 60_000L
+        /** How long a sent or received clip is remembered to catch it coming back from another device. */
+        const val ECHO_MS = 10 * 60_000L
         /** Allowed clock difference between devices when matching answers to a question. */
         const val CLOCK_SLACK_MS = 120_000L
         /** A device that does not answer within this time is shown as offline. */

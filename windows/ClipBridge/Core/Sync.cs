@@ -19,6 +19,9 @@ public sealed class Sync : IAsyncDisposable
     Task? loop;
     volatile bool needHello = true;
     long lastAnswer, lastAsk;
+    readonly Dictionary<string, long> sentKeys = new(), receivedKeys = new();
+    /// <summary>How long a sent or received clip is remembered to catch it coming back from another device.</summary>
+    const long EchoWindow = 10 * 60_000;
     /// <summary>A device counts as online when heard from within this time (devices say hello every 4 minutes).</summary>
     public static readonly TimeSpan FreshWindow = TimeSpan.FromMinutes(10);
     static readonly TimeSpan HeartbeatInterval = TimeSpan.FromMinutes(4);
@@ -177,7 +180,16 @@ public sealed class Sync : IAsyncDisposable
                     // The sender asks when it has not heard from some devices lately: answer so it shows this one as online.
                     if (m.Ask == true && m.Time > Crypto.Now - 600_000) await SendHello(cancellation);
                     var clip = await ReadClip(group, m, ev, cancellation);
-                    if (clip != null && Received != null) await Received(clip, m.Time > startedAt - 120_000 && m.Time > Crypto.Now - 600_000);
+                    if (clip == null) break;
+                    string key = Protocol.EchoKey(clip.Mime, clip.Data, clip.FileName);
+                    if (Remembered(sentKeys, key))
+                    {
+                        // Another device copied what this one sent and sent it back: nothing new here.
+                        AppPaths.WriteLog($"되돌아온 항목은 무시했습니다 ({clip.FromName}).");
+                        break;
+                    }
+                    Remember(receivedKeys, key);
+                    if (Received != null) await Received(clip, m.Time > startedAt - 120_000 && m.Time > Crypto.Now - 600_000);
                     break;
                 case "rotate":
                     ApplyRotation(group, m);
@@ -202,9 +214,26 @@ public sealed class Sync : IAsyncDisposable
         }
         else data = Encoding.UTF8.GetBytes(m.Text ?? "");
         if (data.Length != m.Size || Crypto.Sha(data) != m.Sha) throw new CryptographicException("수신한 내용의 무결성 검사에 실패했습니다.");
-        Protocol.ValidateContent(m.Mime, data);
-        return new Clip(m.Id, m.From!, Crypto.CleanName(m.Name, "기기"), m.Time, m.Mime, data);
+        Protocol.ValidateContent(m.Mime, data, m.File);
+        return new Clip(m.Id, m.From!, Crypto.CleanName(m.Name, "기기"), m.Time, m.Mime, data, m.File);
     }
+
+    static void Remember(Dictionary<string, long> keys, string key)
+    {
+        lock (keys)
+        {
+            keys[key] = Crypto.Now;
+            if (keys.Count > 64) foreach (var old in keys.Where(k => Crypto.Now - k.Value > EchoWindow).Select(k => k.Key).ToList()) keys.Remove(old);
+        }
+    }
+
+    static bool Remembered(Dictionary<string, long> keys, string key)
+    {
+        lock (keys) return keys.TryGetValue(key, out long at) && Crypto.Now - at < EchoWindow;
+    }
+
+    /// <summary>True when this content just arrived from another device, so copying it again should not send it back.</summary>
+    public bool JustReceived(string mime, byte[] data) => Remembered(receivedKeys, Protocol.EchoKey(mime, data));
 
     void ApplyRotation(Group group, Message m)
     {
@@ -230,25 +259,26 @@ public sealed class Sync : IAsyncDisposable
     }
 
     /// <summary>Encrypts and sends a clip to every device in the group.</summary>
-    public async Task<Clip> Send(string mime, byte[] data, CancellationToken cancellation = default, string? id = null)
+    public async Task<Clip> Send(string mime, byte[] data, CancellationToken cancellation = default, string? id = null, string? fileName = null)
     {
-        Protocol.ValidateContent(mime, data);
+        Protocol.ValidateContent(mime, data, fileName);
         var g = State.Group;
         id ??= Guid.NewGuid().ToString();
         bool ask = NeedsCheck();
-        bool inline = mime == "text/plain" && data.Length <= Protocol.MaxInlineText;
+        bool inline = fileName == null && mime == "text/plain" && data.Length <= Protocol.MaxInlineText;
         var m = new Message
         {
             Type = "clip", Id = id, From = State.DeviceId, Name = State.Name, Time = Crypto.Now, Mime = mime, Size = data.Length, Sha = Crypto.Sha(data),
-            Text = inline ? Encoding.UTF8.GetString(data) : null, Blob = inline ? null : true, Ask = ask ? true : null,
+            Text = inline ? Encoding.UTF8.GetString(data) : null, Blob = inline ? null : true, Ask = ask ? true : null, File = fileName,
         };
         byte[]? blob = inline ? null : Crypto.Seal(g.EncKey, data, Protocol.BlobAad(id));
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellation, lifetime.Token);
         var watch = System.Diagnostics.Stopwatch.StartNew();
         await relay.Publish(g.Server, g.Topic, Protocol.Encode(m, g.EncKey, Protocol.MsgAad), blob, linked.Token);
-        AppPaths.WriteLog($"보냄: {mime} {(blob?.Length ?? data.Length) / 1024} KB, 올리기 {watch.ElapsedMilliseconds} ms");
+        AppPaths.WriteLog($"보냄: {(fileName != null ? "파일 " : "")}{mime} {(blob?.Length ?? data.Length) / 1024} KB, 올리기 {watch.ElapsedMilliseconds} ms");
+        Remember(sentKeys, Protocol.EchoKey(mime, data, fileName));
         if (ask) ExpectAnswers();
-        return new Clip(id, State.DeviceId, State.Name, m.Time, mime, data);
+        return new Clip(id, State.DeviceId, State.Name, m.Time, mime, data, fileName);
     }
 
     public PairInvite Invite() => new(relay, State);

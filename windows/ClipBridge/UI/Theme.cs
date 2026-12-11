@@ -110,6 +110,25 @@ static class Theme
         IconDelete = "", IconCopy = "", IconPin = "", IconSave = "", IconSend = "", IconLaptop = "",
         IconPhone = "", IconLink = "", IconDownload = "", IconClose = "", IconImage = "", IconText = "";
 
+    static float? dpi;
+    /// <summary>Converts a size designed at 100% (96 DPI) to the screen's scale.</summary>
+    public static int Scale(int px)
+    {
+        if (dpi == null) { try { using var g = Graphics.FromHwnd(IntPtr.Zero); dpi = g.DpiX / 96f; } catch { dpi = 1f; } }
+        return (int)Math.Round(px * dpi.Value);
+    }
+
+    static int controlHeight;
+    /// <summary>The height of a standard button, so text boxes and sliders line up with buttons.</summary>
+    public static int ControlHeight
+    {
+        get
+        {
+            if (controlHeight == 0) { using var b = new FlatButton("가"); controlHeight = b.GetPreferredSize(Size.Empty).Height; }
+            return controlHeight;
+        }
+    }
+
     public static GraphicsPath Round(Rectangle r, int radius)
     {
         var path = new GraphicsPath();
@@ -261,56 +280,146 @@ class Segmented : FlowLayoutPanel
     }
 }
 
-/// <summary>Rounded box with a centered number that can be typed in (0 to max).</summary>
-class NumberBox : Panel
+/// <summary>Rounded text box drawn like the app's buttons and exactly as tall as them.</summary>
+class InputBox : Panel
 {
-    readonly TextBox box;
-    readonly int max;
-    int value;
-    public event Action<int>? Changed;
-    public int Value { get => value; set { this.value = Math.Clamp(value, 0, max); if (box.Text != this.value.ToString()) box.Text = this.value.ToString(); } }
+    protected readonly TextBox Box;
 
-    public NumberBox(int value, int max)
+    public InputBox(int width, HorizontalAlignment align = HorizontalAlignment.Left, Font? font = null)
     {
-        this.max = max;
-        Size = new Size(64, 34);
         DoubleBuffered = true;
         ResizeRedraw = true;
         BackColor = Theme.Surface;
-        Margin = new Padding(12, 0, 0, 0);
-        box = new TextBox { BorderStyle = BorderStyle.None, TextAlign = HorizontalAlignment.Center, Font = Theme.Bold, BackColor = Theme.Background, ForeColor = Theme.Text, MaxLength = 2, Width = 44 };
-        Controls.Add(box);
-        Value = value;
-        box.KeyPress += (_, e) => { if (!char.IsDigit(e.KeyChar) && !char.IsControl(e.KeyChar)) e.Handled = true; };
-        box.TextChanged += (_, _) =>
-        {
-            if (!int.TryParse(box.Text, out int n)) return;
-            if (n > this.max) { box.Text = this.max.ToString(); box.SelectionStart = box.Text.Length; return; }
-            if (n == this.value) return;
-            this.value = n;
-            Changed?.Invoke(n);
-        };
-        box.Leave += (_, _) => { if (!int.TryParse(box.Text, out _)) box.Text = this.value.ToString(); Invalidate(); };
-        box.Enter += (_, _) => Invalidate();
-        Click += (_, _) => box.Focus();
+        Margin = new Padding(0, 0, 8, 0);
+        Box = new TextBox { BorderStyle = BorderStyle.None, TextAlign = align, Font = font ?? Theme.Body, BackColor = Theme.Background, ForeColor = Theme.Text };
+        Controls.Add(Box);
+        Size = new Size(width, Theme.ControlHeight);
+        Box.Enter += (_, _) => Invalidate();
+        Box.Leave += (_, _) => Invalidate();
+        Click += (_, _) => Box.Focus();
+        Cursor = Cursors.IBeam;
     }
+
+    public override string Text { get => Box?.Text ?? ""; set { if (Box != null) Box.Text = value; } }
 
     protected override void OnLayout(LayoutEventArgs e)
     {
         base.OnLayout(e);
-        if (box == null) return; // Layout already runs while the constructor sets the size.
-        box.Location = new Point((Width - box.Width) / 2, (Height - box.Height) / 2);
+        if (Box == null) return; // Layout already runs while the constructor sets the size.
+        int pad = Theme.Scale(10);
+        Box.Width = Math.Max(10, Width - pad * 2);
+        Box.Location = new Point(pad, (Height - Box.Height) / 2);
     }
 
     protected override void OnPaintBackground(PaintEventArgs e)
     {
         e.Graphics.Clear(Parent?.BackColor ?? Theme.Surface);
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        using var path = Theme.Round(new Rectangle(0, 0, Width - 1, Height - 1), 8);
+        using var path = Theme.Round(new Rectangle(0, 0, Width - 1, Height - 1), Theme.Scale(6));
         using var fill = new SolidBrush(Theme.Background);
-        using var pen = new Pen(box.Focused ? Theme.Accent : Theme.Border);
+        using var pen = new Pen(Box != null && Box.Focused ? Theme.Accent : Theme.Border);
         e.Graphics.FillPath(fill, path);
         e.Graphics.DrawPath(pen, path);
+    }
+}
+
+/// <summary>Rounded box with a centered number that can be typed in (0 to max).</summary>
+class NumberBox : InputBox
+{
+    readonly int max;
+    int value;
+    public event Action<int>? Changed;
+    public int Value { get => value; set { this.value = Math.Clamp(value, 0, max); if (Box.Text != this.value.ToString()) Box.Text = this.value.ToString(); } }
+
+    public NumberBox(int value, int max) : base(Theme.Scale(56), HorizontalAlignment.Center, Theme.Bold)
+    {
+        this.max = max;
+        Box.MaxLength = max.ToString().Length;
+        Value = value;
+        Box.KeyPress += (_, e) => { if (!char.IsDigit(e.KeyChar) && !char.IsControl(e.KeyChar)) e.Handled = true; };
+        Box.TextChanged += (_, _) =>
+        {
+            if (!int.TryParse(Box.Text, out int n)) return;
+            if (n > this.max) { Box.Text = this.max.ToString(); Box.SelectionStart = Box.Text.Length; return; }
+            if (n == this.value) return;
+            this.value = n;
+            Changed?.Invoke(n);
+        };
+        Box.Leave += (_, _) => { if (!int.TryParse(Box.Text, out _)) Box.Text = this.value.ToString(); };
+    }
+}
+
+/// <summary>A flat slider: thin track, round thumb, centered vertically. Ignores the mouse wheel, so the page scrolls instead.</summary>
+class FlatSlider : Control
+{
+    int value, maximum = 100;
+    bool dragging;
+    public event EventHandler? ValueChanged;
+    public int Maximum { get => maximum; set { maximum = Math.Max(1, value); Value = this.value; Invalidate(); } }
+    public int Value
+    {
+        get => value;
+        set
+        {
+            int v = Math.Clamp(value, 0, maximum);
+            if (v == this.value) return;
+            this.value = v;
+            Invalidate();
+            ValueChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    public FlatSlider()
+    {
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
+        TabStop = true;
+        Cursor = Cursors.Hand;
+        Height = Theme.ControlHeight;
+    }
+
+    int Radius => Theme.Scale(8);
+
+    int ValueAt(int x)
+    {
+        int left = Radius, width = Math.Max(1, Width - Radius * 2);
+        return (int)Math.Round((x - left) * (double)maximum / width);
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); Focus(); if (e.Button == MouseButtons.Left) { dragging = true; Value = ValueAt(e.X); } }
+    protected override void OnMouseMove(MouseEventArgs e) { base.OnMouseMove(e); if (dragging) Value = ValueAt(e.X); }
+    protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); dragging = false; }
+    protected override bool IsInputKey(Keys keyData) => keyData is Keys.Left or Keys.Right or Keys.Up or Keys.Down || base.IsInputKey(keyData);
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        switch (e.KeyCode)
+        {
+            case Keys.Left: case Keys.Down: Value -= 1; break;
+            case Keys.Right: case Keys.Up: Value += 1; break;
+            case Keys.PageDown: Value -= 5; break;
+            case Keys.PageUp: Value += 5; break;
+            case Keys.Home: Value = 0; break;
+            case Keys.End: Value = maximum; break;
+        }
+    }
+
+    protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
+    protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.Clear(Parent?.BackColor ?? Theme.Surface);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        int r = Radius, mid = Height / 2, track = Math.Max(2, Theme.Scale(4));
+        int left = r, right = Width - r;
+        int x = left + (int)Math.Round((right - left) * (double)value / maximum);
+        using (var rest = new Pen(Theme.Border, track) { StartCap = LineCap.Round, EndCap = LineCap.Round }) g.DrawLine(rest, left, mid, right, mid);
+        using (var done = new Pen(Theme.Accent, track) { StartCap = LineCap.Round, EndCap = LineCap.Round }) if (x > left) g.DrawLine(done, left, mid, x, mid);
+        using var thumb = new SolidBrush(Theme.Accent);
+        g.FillEllipse(thumb, x - r, mid - r, r * 2, r * 2);
+        if (Focused) { using var ring = new Pen(Theme.AccentSoft, Theme.Scale(3)); g.DrawEllipse(ring, x - r - 2, mid - r - 2, r * 2 + 4, r * 2 + 4); }
     }
 }
 

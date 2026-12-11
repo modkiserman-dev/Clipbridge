@@ -6,7 +6,7 @@ class SettingsPage : Page
 {
     readonly MainForm shell;
     readonly Label versionLabel;
-    readonly TextBox server = new() { Width = 320 };
+    readonly InputBox server = new(Theme.Scale(320));
 
     readonly FlowLayoutPanel list;
     readonly Label thisDevice;
@@ -75,8 +75,6 @@ class SettingsPage : Page
         var (advanced, advancedBody) = NewCard("고급");
         advancedBody.Controls.Add(Caption("중계 서버(ntfy) 주소입니다. 내용은 기기에서 암호화되므로 서버는 내용을 볼 수 없습니다. 바꾸면 이 기기는 그룹에서 빠지고, 다른 기기들도 같은 서버 주소를 입력한 뒤 다시 연결해야 합니다.", Theme.Body, Theme.Muted));
         server.Text = shell.Sync.State.Group.Server;
-        server.BackColor = Theme.Background;
-        server.ForeColor = Theme.Text;
         var apply = new FlatButton("적용");
         apply.Click += async (_, _) =>
         {
@@ -107,20 +105,31 @@ class SettingsPage : Page
     }
 
     /// <summary>Icon and label, then a slider (0 to 50) with a number box on its right; either one can be used.</summary>
+    /// <summary>Icon, name, slider, number box and unit on one line, all centered on the same height.</summary>
     static Control LimitRow(string icon, string label, int value, Action<int> changed)
     {
-        var row = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Margin = new Padding(0, 8, 0, 0), BackColor = Theme.Surface };
-        var glyph = new Label { Text = icon, Font = Theme.Icons, ForeColor = Theme.Muted, AutoSize = false, Size = new Size(26, 34), TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(0) };
-        var name = new Label { Text = label, AutoSize = false, Width = 64, Height = 34, TextAlign = ContentAlignment.MiddleLeft, Font = Theme.Body, ForeColor = Theme.Text, Margin = new Padding(0) };
-        var slider = new NoWheelTrackBar { Minimum = 0, Maximum = History.MaxPerKind, SmallChange = 1, LargeChange = 5, Width = 280, Value = Math.Clamp(value, 0, History.MaxPerKind), BackColor = Theme.Surface, TickStyle = TickStyle.None, AutoSize = false, Height = 34, Margin = new Padding(0) };
-        var number = new NumberBox(slider.Value, History.MaxPerKind);
-        var unit = new Label { Text = "개", AutoSize = false, Size = new Size(24, 34), TextAlign = ContentAlignment.MiddleLeft, Font = Theme.Body, ForeColor = Theme.Muted, Margin = new Padding(6, 0, 0, 0) };
+        int h = Theme.ControlHeight;
+        var row = new TableLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 5, RowCount = 1, Margin = new Padding(0, Theme.Scale(6), 0, 0), BackColor = Theme.Surface, Padding = new Padding(0) };
+        row.RowStyles.Add(new RowStyle(SizeType.Absolute, h));
+        foreach (int w in new[] { Theme.Scale(28), Theme.Scale(64), Theme.Scale(280), Theme.Scale(56), Theme.Scale(32) })
+            row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, w + (w == Theme.Scale(280) ? Theme.Scale(16) : 0)));
+        Label Cell(string text, Font font, Color color) => new() { Text = text, Font = font, ForeColor = color, AutoSize = false, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(0), UseCompatibleTextRendering = false };
+        var glyph = Cell(icon, Theme.Icons, Theme.Muted);
+        var name = Cell(label, Theme.Body, Theme.Text);
+        var slider = new FlatSlider { Maximum = History.MaxPerKind, Value = Math.Clamp(value, 0, History.MaxPerKind), Width = Theme.Scale(280), Height = h, Margin = new Padding(0, 0, Theme.Scale(16), 0), Anchor = AnchorStyles.Left };
+        var number = new NumberBox(slider.Value, History.MaxPerKind) { Margin = new Padding(0), Anchor = AnchorStyles.Left };
+        var unit = Cell("개", Theme.Body, Theme.Muted);
+        unit.Padding = new Padding(Theme.Scale(6), 0, 0, 0);
         var save = new System.Windows.Forms.Timer { Interval = 400 };
         save.Tick += (_, _) => { save.Stop(); changed(number.Value); };
         slider.ValueChanged += (_, _) => { number.Value = slider.Value; save.Stop(); save.Start(); };
         number.Changed += n => { if (slider.Value != n) slider.Value = n; save.Stop(); save.Start(); };
         row.Disposed += (_, _) => save.Dispose();
-        row.Controls.AddRange(new Control[] { glyph, name, slider, number, unit });
+        row.Controls.Add(glyph, 0, 0);
+        row.Controls.Add(name, 1, 0);
+        row.Controls.Add(slider, 2, 0);
+        row.Controls.Add(number, 3, 0);
+        row.Controls.Add(unit, 4, 0);
         return row;
     }
 

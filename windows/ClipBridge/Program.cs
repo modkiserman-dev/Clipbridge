@@ -4,6 +4,7 @@ static class Program
 {
     const string MutexName = @"Local\ClipBridge.Desktop";
     const string ActivateName = @"Local\ClipBridge.Activate";
+    const string SendName = @"Local\ClipBridge.SendFiles";
 
     [STAThread]
     static int Main(string[] args)
@@ -16,14 +17,20 @@ static class Program
         }
 
         bool updated = args.Contains("--updated");
+        // Started from Explorer's "Send to" menu: the files follow --send.
+        int send = Array.IndexOf(args, "--send");
+        var sendPaths = send >= 0 ? args.Skip(send + 1).Where(a => !a.StartsWith("--")).ToList() : new List<string>();
         using var mutex = new Mutex(false, MutexName);
         bool owned;
         try { owned = mutex.WaitOne(updated ? TimeSpan.FromSeconds(20) : TimeSpan.Zero); }
         catch (AbandonedMutexException) { owned = true; }
         using var activate = new EventWaitHandle(false, EventResetMode.AutoReset, ActivateName);
+        using var sendFiles = new EventWaitHandle(false, EventResetMode.AutoReset, SendName);
+        if (sendPaths.Count > 0) FileTransfer.Queue(sendPaths);
         if (!owned)
         {
-            activate.Set(); // Bring the running window to the front instead of starting twice.
+            // Hand the files to the running app, or bring its window to the front instead of starting twice.
+            if (sendPaths.Count > 0) sendFiles.Set(); else activate.Set();
             return 0;
         }
         AppDomain.CurrentDomain.UnhandledException += (_, e) => AppPaths.WriteLog("예기치 못한 오류: " + e.ExceptionObject);
@@ -32,15 +39,18 @@ static class Program
         try
         {
             Updater.CleanupOld();
+            Updater.RefreshShellIcon(flush: updated);
             ApplicationConfiguration.Initialize();
             ApplyColorMode(Theme.Resolve(AppSettings.Load().ThemeMode));
-            using var form = new MainForm(startHidden: args.Contains("--minimized"), justUpdated: updated);
+            using var form = new MainForm(startHidden: args.Contains("--minimized") || sendPaths.Count > 0, justUpdated: updated);
             var listener = new Thread(() =>
             {
-                while (activate.WaitOne())
+                var handles = new WaitHandle[] { activate, sendFiles };
+                while (true)
                 {
+                    int which = WaitHandle.WaitAny(handles);
                     if (form.IsDisposed) return;
-                    try { form.BeginInvoke(form.ShowFromTray); } catch { return; }
+                    try { form.BeginInvoke(which == 0 ? form.ShowFromTray : form.SendQueuedFiles); } catch { return; }
                 }
             }) { IsBackground = true, Name = "ClipBridge activation" };
             listener.Start();

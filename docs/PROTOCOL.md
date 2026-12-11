@@ -32,9 +32,10 @@ Messages that do not decrypt are ignored.
 
 | type | fields |
 |------|--------|
-| `hello` | `from`, `name`, `platform` (`windows`/`android`), `pub`, `time` |
+| `hello` | `from`, `name`, `platform` (`windows`/`android`), `pub`, `time`, optional `ask: true` (others answer with their own `hello`) |
+| `bye` | `from`, `name`, `time` (the app is closing: show it as offline) |
 | `leave` | `from`, `name`, `time` |
-| `clip` | `id` (UUID), `from`, `name`, `time`, `mime` (`text/plain`/`image/png`), `size`, `sha` (B64 SHA-256 of the raw data), `text` (inline UTF-8 text) **or** `blob: true` |
+| `clip` | `id` (UUID), `from`, `name`, `time`, `mime` (`text/plain`/`image/png`/`image/jpeg`, or any type for a file), `size`, `sha` (B64 SHA-256 of the raw data), `text` (inline UTF-8 text) **or** `blob: true`, optional `file` (file name: the clip is a file, saved to Downloads/ClipBridge instead of the clipboard), optional `ask: true` |
 | `rotate` | `from`, `time`, `eph` (B64 SPKI of an ephemeral P-256 key), `keys` (map device id → `B64(SEAL(HKDF(ECDH(eph, devicePub), "ClipBridge/v1/rotate"), newRoot, "ClipBridge/v1/rotate:" + deviceId))`), `removed` (device ids) |
 
 `time` is Unix milliseconds. Text up to 2048 UTF-8 bytes is sent inline. Larger text and images are sent as an
@@ -43,6 +44,10 @@ attachment body is `SEAL(encKey, raw, "ClipBridge/v1/blob:" + id)`. Receivers ch
 Maximum raw size is 14 MiB (ntfy.sh limits attachments to 15 MB).
 
 Receivers ignore their own messages and remember the last ntfy message id to resume with `?since=<id>`.
+A device also ignores, for 10 minutes, a clip whose content equals one it sent itself (another device copied it and
+sent it back), and does not send content it received in the last 10 minutes when it shows up on its own clipboard.
+File names are cleaned the same way on every platform (no folders, no `<>:"/\|?*` or control characters, at most
+120 characters); a receiver refuses a name that cleaning would change.
 
 `rotate` replaces `root` (same server) for every device listed in `keys`; devices in `removed` cannot decrypt it.
 

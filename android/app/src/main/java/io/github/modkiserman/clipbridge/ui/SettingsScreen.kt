@@ -178,13 +178,20 @@ fun SettingsScreen(app: App, toast: (String) -> Unit) {
 
         SectionCard("업데이트") {
             Text("현재 버전 ${BuildConfig.VERSION_NAME}")
-            ToggleRow("앱을 열 때 업데이트 확인", "새 버전이 나오면 홈 화면에 알려 줍니다.", updates) { updates = it; s.checkUpdates = it }
+            val available by app.update.collectAsState()
+            available?.let { r ->
+                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("새 버전 ${r.version}이(가) 있습니다", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Button(onClick = { app.updatePrompt.value = true }) { Text("업데이트") }
+                }
+            }
+            ToggleRow("앱을 열 때 업데이트 확인", "새 버전이 나오면 화면 위쪽에 알려 줍니다. ‘나중에’를 누르면 그 버전은 다시 띄우지 않고, 위쪽의 업데이트 표시로만 알려 줍니다.", updates) { updates = it; s.checkUpdates = it }
             OutlinedButton(enabled = !checking, onClick = {
                 checking = true
                 scope.launch {
                     try {
                         val r = Updater.check(BuildConfig.VERSION_NAME)
-                        if (r == null) toast("최신 버전을 사용 중입니다.") else { app.update.value = r; toast("새 버전 ${r.version}이(가) 있습니다. 홈에서 받을 수 있습니다.") }
+                        if (r == null) toast("최신 버전을 사용 중입니다.") else { app.update.value = r; app.updatePrompt.value = true }
                     } catch (e: Exception) { toast("확인하지 못했습니다: ${e.message}") } finally { checking = false }
                 }
             }) { Text("지금 확인") }

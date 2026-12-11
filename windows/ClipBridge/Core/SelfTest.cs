@@ -46,6 +46,8 @@ static class SelfTest
             await using var syncC = new Sync(relay, c, "android");
             var gotB = new List<(Clip Clip, bool Live)>();
             var gotC = new List<(Clip Clip, bool Live)>();
+            var gotA = new List<Clip>();
+            syncA.Received += (clip, live) => { lock (gotA) gotA.Add(clip); return Task.CompletedTask; };
             syncB.Received += (clip, live) => { lock (gotB) gotB.Add((clip, live)); return Task.CompletedTask; };
             syncC.Received += (clip, live) => { lock (gotC) gotC.Add((clip, live)); return Task.CompletedTask; };
             syncA.Start(); syncB.Start(); syncC.Start();
@@ -99,6 +101,28 @@ static class SelfTest
             await syncA.Send("image/jpeg", jpeg.ToArray());
             await Until(() => gotB.Any(x => x.Clip.Mime == "image/jpeg" && x.Clip.Data.SequenceEqual(jpeg.ToArray())), "JPEG arrives byte-for-byte");
             Check(await Rejects(() => syncA.Send("image/gif", png.ToArray())), "Other image types are refused");
+
+            // Files (PDF and so on) travel with their name and are saved without overwriting.
+            byte[] pdf = Encoding.ASCII.GetBytes("%PDF-1.4\n%테스트 문서\n%%EOF");
+            await syncA.Send(FileTransfer.MimeFor("보고서.pdf"), pdf, fileName: "보고서.pdf");
+            await Until(() => gotB.Any(x => x.Clip.FileName == "보고서.pdf" && x.Clip.Mime == "application/pdf" && x.Clip.Data.SequenceEqual(pdf)), "File arrives with its name and type");
+            string downloads = Path.Combine(dir, "downloads");
+            var fileClip = gotB.First(x => x.Clip.IsFile).Clip;
+            string first = FileTransfer.Save(fileClip, downloads), second = FileTransfer.Save(fileClip, downloads);
+            Check(Path.GetFileName(first) == "보고서.pdf" && Path.GetFileName(second) == "보고서 (2).pdf" && File.ReadAllBytes(second).SequenceEqual(pdf), "Received files never overwrite each other");
+            Check(Protocol.CleanFileName("..\\..\\Windows\\evil?.exe") == "evil.exe" && Protocol.CleanFileName("...") == "파일", "File names cannot leave the folder");
+            Check(await Rejects(() => syncA.Send("application/pdf", pdf, fileName: "a/../b.pdf")), "Unsafe file names are refused");
+            Check(await Rejects(() => syncA.Send("application/pdf", new byte[Protocol.MaxData + 1], fileName: "큰 파일.pdf")), "Files over the size limit are refused");
+
+            // A clip that another device copies and sends back is not delivered again.
+            await syncA.Send("text/plain", Encoding.UTF8.GetBytes("되돌아오는 글\r\n"));
+            await Until(() => gotB.Any(x => x.Clip.AsText() == "되돌아오는 글\r\n"), "Echo test text arrives");
+            Check(syncB.JustReceived("text/plain", Encoding.UTF8.GetBytes("되돌아오는 글\n")), "Receiver recognizes what it just got, even with other line endings");
+            int beforeEcho = gotA.Count;
+            await syncB.Send("text/plain", Encoding.UTF8.GetBytes("되돌아오는 글\n"));
+            await syncB.Send("text/plain", Encoding.UTF8.GetBytes("새 글"));
+            await Until(() => gotA.Any(x => x.AsText() == "새 글"), "New text from another device arrives");
+            Check(!gotA.Skip(beforeEcho).Any(x => x.AsText().StartsWith("되돌아오는 글")), "Echoed text is not delivered back to its sender");
 
             // Closing an app tells the others right away.
             await Until(() => syncA.Status == SyncState.Online && syncB.Status == SyncState.Online, "Devices are online");

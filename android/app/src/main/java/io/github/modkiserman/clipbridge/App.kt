@@ -40,6 +40,8 @@ class App : Application() {
     private val _latest = MutableStateFlow<HistoryItem?>(null)
     val latest: StateFlow<HistoryItem?> = _latest
     val update = MutableStateFlow<Release?>(null)
+    /** Whether the update popup is showing. Once dismissed for a version, only a small badge reminds of it. */
+    val updatePrompt = MutableStateFlow(false)
     /** "system", "light" or "dark"; the UI recomposes when it changes. */
     val themeMode = MutableStateFlow("system")
     /** Short text about automatic sending, shown on the home screen. */
@@ -107,10 +109,10 @@ class App : Application() {
      * Shares something this device copied or captured: keeps it in the history right away and
      * queues it, so items made during a slow upload are never dropped.
      */
-    fun share(mime: String, data: ByteArray, origin: String = "이 기기"): Boolean {
-        try { Protocol.validateContent(mime, data) } catch (e: Exception) { sendStatus.value = "보내지 않음: ${e.message}"; return false }
-        val clip = Clip(UUID.randomUUID().toString(), state.deviceId, state.displayName, Crypto.now(), mime, data)
-        if (settings.saveHistory) history.add(clip, origin)
+    fun share(mime: String, data: ByteArray, origin: String = "이 기기", fileName: String? = null): Boolean {
+        try { Protocol.validateContent(mime, data, fileName) } catch (e: Exception) { sendStatus.value = "보내지 않음: ${e.message}"; return false }
+        val clip = Clip(UUID.randomUUID().toString(), state.deviceId, state.displayName, Crypto.now(), mime, data, fileName)
+        if (settings.saveHistory && !clip.isFile) history.add(clip, origin)
         if (state.memberList.isEmpty()) { sendStatus.value = "연결된 기기가 없어 기록에만 저장했습니다."; return false }
         synchronized(this) { queued++ }
         outbox.trySend(clip)
@@ -131,19 +133,42 @@ class App : Application() {
         if (content == null) return if (manual) "클립보드에 텍스트나 이미지가 없습니다." else null
         val hash = Crypto.sha(content.second)
         if (!manual && hash == settings.lastClipboardHash) return null
+        // What just arrived from another device is not sent back, even when the system re-copies it without our mark.
+        if (sync.justReceived(content.first, content.second)) {
+            settings.lastClipboardHash = hash
+            return if (manual) "다른 기기에서 방금 받은 항목이라 다시 보내지 않았습니다." else null
+        }
         settings.lastClipboardHash = hash
         log("클립보드 자동 보내기: ${content.first} ${content.second.size / 1024} KB")
         return if (share(content.first, content.second)) "연결된 기기로 보내는 중입니다." else sendStatus.value
     }
 
+    /** Reads picked or shared files and queues them for every connected device. Returns a message for the user. */
+    suspend fun shareFiles(uris: List<android.net.Uri>): String = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        if (state.memberList.isEmpty()) return@withContext "연결된 기기가 없습니다."
+        val problems = mutableListOf<String>()
+        var count = 0
+        for (uri in uris) {
+            try {
+                val (mime, data, name) = Files.read(this@App, uri)
+                if (share(mime, data, fileName = name)) count++ else problems += sendStatus.value
+            } catch (e: Exception) { problems += e.message ?: "파일을 읽지 못했습니다." }
+        }
+        when {
+            problems.isEmpty() -> "파일 ${count}개를 보내는 중입니다."
+            count == 0 -> problems.distinct().joinToString("\n")
+            else -> "${count}개는 보내는 중이고, 일부는 보내지 못했습니다.\n" + problems.distinct().joinToString("\n")
+        }
+    }
+
     private suspend fun sendLoop() {
         for (clip in outbox) {
             val waiting = synchronized(this) { queued } - 1
-            val kind = if (clip.isImage) "이미지" else "텍스트"
+            val kind = if (clip.isFile) "파일" else if (clip.isImage) "이미지" else "텍스트"
             sendStatus.value = "$kind 보내는 중…" + if (waiting > 0) " (대기 ${waiting}개)" else ""
             var error: Exception? = null
             for (attempt in 0 until 3) {
-                try { sync.send(clip.mime, clip.data, clip.id); error = null; break } catch (e: Exception) {
+                try { sync.send(clip.mime, clip.data, clip.id, clip.fileName); error = null; break } catch (e: Exception) {
                     error = e; log("보내기 실패: ${e.message}"); delay(2000L + attempt * 3000L)
                 }
             }
@@ -159,6 +184,15 @@ class App : Application() {
     }
 
     private suspend fun onReceived(clip: Clip, live: Boolean) {
+        if (clip.isFile) {
+            // Files are saved to Download/ClipBridge, never put on the clipboard; ones sent while this device was off are saved too.
+            val saved = try { kotlinx.coroutines.withContext(Dispatchers.IO) { Files.save(this@App, clip) } } catch (e: Exception) { log("파일 저장 실패: ${e.message}"); return }
+            log("파일 저장: ${saved.name}")
+            val time = SimpleDateFormat("HH:mm:ss", Locale.KOREA).format(Date())
+            sendStatus.value = "$time 파일을 받았습니다: ${saved.name}"
+            if (settings.notifications) Notifications.fileReceived(this, clip.fromName, saved)
+            return
+        }
         val item = if (settings.saveHistory) history.add(clip) else null
         if (!live) return
         val copied = try { clipboard.write(clip, item); true } catch (e: Exception) { Log.w(TAG, "clipboard write failed", e); false }
