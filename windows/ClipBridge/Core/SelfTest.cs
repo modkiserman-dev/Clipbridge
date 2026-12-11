@@ -108,8 +108,8 @@ static class SelfTest
             await Until(() => gotB.Any(x => x.Clip.FileName == "보고서.pdf" && x.Clip.Mime == "application/pdf" && x.Clip.Data.SequenceEqual(pdf)), "File arrives with its name and type");
             string downloads = Path.Combine(dir, "downloads");
             var fileClip = gotB.First(x => x.Clip.IsFile).Clip;
-            string first = FileTransfer.Save(fileClip, downloads), second = FileTransfer.Save(fileClip, downloads);
-            Check(Path.GetFileName(first) == "보고서.pdf" && Path.GetFileName(second) == "보고서 (2).pdf" && File.ReadAllBytes(second).SequenceEqual(pdf), "Received files never overwrite each other");
+            string savedFirst = FileTransfer.Save(fileClip, downloads), savedSecond = FileTransfer.Save(fileClip, downloads);
+            Check(Path.GetFileName(savedFirst) == "보고서.pdf" && Path.GetFileName(savedSecond) == "보고서 (2).pdf" && File.ReadAllBytes(savedSecond).SequenceEqual(pdf), "Received files never overwrite each other");
             Check(Protocol.CleanFileName("..\\..\\Windows\\evil?.exe") == "evil.exe" && Protocol.CleanFileName("...") == "파일", "File names cannot leave the folder");
             Check(await Rejects(() => syncA.Send("application/pdf", pdf, fileName: "a/../b.pdf")), "Unsafe file names are refused");
             Check(await Rejects(() => syncA.Send("application/pdf", new byte[Protocol.MaxData + 1], fileName: "큰 파일.pdf")), "Files over the size limit are refused");
