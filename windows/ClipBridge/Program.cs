@@ -54,9 +54,6 @@ static class Program
                 }
             }) { IsBackground = true, Name = "ClipBridge activation" };
             listener.Start();
-            // CI only: saves pictures of the pages to check the layout, then quits.
-            int shots = Array.IndexOf(args, "--screenshots");
-            if (shots >= 0 && shots + 1 < args.Length) form.Shown += async (_, _) => { await form.CaptureScreens(args[shots + 1]); form.ExitApp(); };
             Application.Run(form);
             return 0;
         }

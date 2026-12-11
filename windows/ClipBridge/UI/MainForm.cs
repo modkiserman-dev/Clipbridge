@@ -236,21 +236,6 @@ public sealed class MainForm : Form
         SendQueuedFiles();
     }
 
-    /// <summary>Saves a picture of each page (used by CI to check the layout).</summary>
-    public async Task CaptureScreens(string dir)
-    {
-        Directory.CreateDirectory(dir);
-        ClientSize = new Size(Theme.Scale(1000), Theme.Scale(2000));
-        foreach (string key in new[] { "home", "history", "settings" })
-        {
-            Navigate(key);
-            await Task.Delay(1500);
-            using var bitmap = new Bitmap(Width, Height);
-            DrawToBitmap(bitmap, new Rectangle(Point.Empty, Size));
-            bitmap.Save(Path.Combine(dir, key + ".png"), System.Drawing.Imaging.ImageFormat.Png);
-        }
-    }
-
     /// <summary>Sends files handed over from Explorer's "Send to" menu.</summary>
     public void SendQueuedFiles()
     {
