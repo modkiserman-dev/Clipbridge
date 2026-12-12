@@ -9,6 +9,9 @@ class FilesPage : Page
     readonly MainForm shell;
     readonly Label sendStatus;
     readonly Label empty;
+    readonly Card receivedCard;
+    readonly FlatButton folderInSend = new("받은 파일 폴더 열기") { Visible = false };
+    readonly FlatButton cancel = FlatButton.Danger("전송 취소");
     readonly FlowLayoutPanel list = new() { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, BackColor = Theme.Surface, Margin = new Padding(0, 4, 0, 0) };
     readonly System.Windows.Forms.Timer reload = new() { Interval = 400 };
     FileSystemWatcher? watcher;
@@ -23,12 +26,16 @@ class FilesPage : Page
         var (sendCard, sendBody) = NewCard("파일 보내기", $"여러 개를 한 번에 골라 연결된 모든 기기로 보냅니다. 한 개당 최대 {limit}입니다.\n사진을 여러 장 보낼 때도 여기를 쓰세요. 받는 기기에서는 클립보드가 아니라 다운로드\\ClipBridge 폴더에 저장됩니다.\n창에 끌어다 놓거나, 탐색기에서 오른쪽 클릭 → 보내기 → ClipBridge를 골라도 됩니다.");
         var pick = new FlatButton("파일 선택", primary: true);
         pick.Click += (_, _) => shell.ChooseFilesToSend();
-        sendBody.Controls.Add(Row(pick));
+        // In files secret mode the received files card is left out, but the folder stays one click away here.
+        folderInSend.Click += (_, _) => FileTransfer.OpenFolder();
+        cancel.Click += (_, _) => shell.CancelTransfer();
+        cancel.Visible = shell.TransferActive;
+        sendBody.Controls.Add(Row(pick, folderInSend, cancel));
         sendStatus = Caption(shell.SendStatus, Theme.Small, Theme.Muted);
         sendBody.Controls.Add(sendStatus);
         Column.Controls.Add(sendCard);
 
-        var (receivedCard, receivedBody) = NewCard("받은 파일", "다른 기기에서 받은 파일입니다. 다운로드\\ClipBridge 폴더에 저장되어 있습니다.\n누르면 열리고, 오른쪽 클릭으로 폴더에서 보거나 다른 기기로 다시 보낼 수 있습니다.");
+        (receivedCard, var receivedBody) = NewCard("받은 파일", "다른 기기에서 받은 파일입니다. 다운로드\\ClipBridge 폴더에 저장되어 있습니다.\n누르면 열리고, 오른쪽 클릭으로 폴더에서 보거나 다른 기기로 다시 보낼 수 있습니다.");
         var folder = new FlatButton("받은 파일 폴더 열기");
         folder.Click += (_, _) => FileTransfer.OpenFolder();
         receivedBody.Controls.Add(Row(folder));
@@ -37,6 +44,7 @@ class FilesPage : Page
         receivedBody.Controls.Add(list);
         Column.Controls.Add(receivedCard);
 
+        Watch(h => shell.TransferChanged += h, h => shell.TransferChanged -= h, () => { if (!IsDisposed) cancel.Visible = shell.TransferActive; });
         Watch(h => shell.SendStatusChanged += h, h => shell.SendStatusChanged -= h, () => shell.OnUi(() => sendStatus.Text = shell.SendStatus));
         reload.Tick += (_, _) => { reload.Stop(); dirty = true; if (Visible) Fill(); };
         StartWatching();
@@ -79,9 +87,10 @@ class FilesPage : Page
     {
         dirty = false;
         filledWidth = RowWidth();
-        // Files secret mode: the list is left out entirely, names included.
+        // Files secret mode: the whole received files card is left out, names included.
         hidden = shell.Settings.HideFiles;
-        list.Visible = empty.Visible = !hidden;
+        receivedCard.Visible = !hidden;
+        folderInSend.Visible = hidden;
         if (hidden)
         {
             foreach (Control c in list.Controls.Cast<Control>().ToList()) c.Dispose();

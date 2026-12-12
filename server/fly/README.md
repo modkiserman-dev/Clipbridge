@@ -30,6 +30,33 @@ curl https://clipbridge-relay-f15a.fly.dev/v1/health
 1. 모든 기기에서 **설정 → 고급 → 서버 주소**에 `https://clipbridge-relay-f15a.fly.dev`를 넣고 저장합니다.
 2. 한 기기에서 **기기 추가**로 코드를 띄우고, 나머지 기기에서 그 코드를 입력해 다시 연결합니다. 코드 입력은 설정에 넣은 서버 주소를 그대로 씁니다.
 
+## 접근 토큰 걸기
+
+토큰을 걸면 토큰이 없는 사람은 이 서버를 쓸 수 없습니다. 순서를 지켜야 연결이 끊기는 시간이 짧습니다.
+
+1. 모든 기기의 ClipBridge를 0.3.3 이상으로 업데이트합니다(토큰 입력 칸이 있는 버전).
+2. PC에서 이 폴더(`server/fly`)로 이동해 새 설정을 배포합니다. 이때부터 토큰이 없는 기기는 연결되지 않습니다.
+
+```
+fly deploy
+```
+
+3. 서버에 ClipBridge용 사용자를 만듭니다. 비밀번호는 쓰지 않으므로 임의로 만들어집니다.
+
+```
+fly ssh console -a clipbridge-relay-f15a -C 'sh -c "NTFY_PASSWORD=$(head -c 18 /dev/urandom | base64) ntfy user add --role=admin clipbridge"'
+```
+
+4. 접근 토큰을 만듭니다. `token tk_... created`처럼 나오는 `tk_`로 시작하는 글자 전체가 토큰입니다.
+
+```
+fly ssh console -a clipbridge-relay-f15a -C "ntfy token add --label=ClipBridge clipbridge"
+```
+
+5. 모든 기기의 **설정 → 고급 → 접근 토큰**에 그 토큰을 넣고 **적용**을 누릅니다. 서버 주소는 그대로 두면 되고, 그룹도 그대로라 다시 연결할 필요가 없습니다.
+
+토큰을 잃어버렸으면 4번을 다시 하면 새 토큰이 나옵니다. 만든 토큰 목록은 `fly ssh console -a clipbridge-relay-f15a -C "ntfy token list"`로 봅니다.
+
 ## 설정 요약 (`server.yml`)
 
 | 항목 | 값 | ntfy.sh |
@@ -41,6 +68,7 @@ curl https://clipbridge-relay-f15a.fly.dev/v1/health
 | 첨부 전체 저장량 | 2500M (볼륨 3GB) | — |
 | 기기(IP)당 첨부 저장량 | 2G | — |
 | 기기(IP)당 첨부 전송량 | 하루 10G | 하루 500M |
+| 접근 | 토큰이 있어야 함 | 누구나 |
 
 ## 볼륨 늘리기 (500 MB 파일용, 1GB로 만든 경우)
 
@@ -56,4 +84,4 @@ fly deploy
 
 ## 주의
 
-이 서버는 로그인 없이 누구나 쓸 수 있습니다. 내용은 기기에서 암호화되지만, 주소를 아는 다른 사람이 서버를 쓰면 트래픽이 늘 수 있습니다. 앱에 접근 토큰 기능을 넣으면 막을 수 있습니다(아직 없음).
+토큰이 있어야 메시지를 올리고 읽을 수 있습니다. 첨부 파일 주소는 토큰 없이도 열리지만, 주소가 길고 무작위인 데다 내용은 기기에서 암호화되어 있어 다른 사람이 읽을 수 없습니다.

@@ -25,6 +25,8 @@ class DeviceState(private val store: SecureStore, private val defaultName: Strin
     private var group: Group
     private var members: Map<String, Member>
     private var cursor: String?
+    /** Access token for the relay server, kept encrypted with the rest of this state. */
+    private var token: String?
 
     init {
         val saved = store.load()?.let { JSONObject(it) }
@@ -34,6 +36,7 @@ class DeviceState(private val store: SecureStore, private val defaultName: Strin
             name = saved.optString("name").takeIf { it.isNotEmpty() }
             group = Group.fromJson(saved.getJSONObject("group"))
             cursor = saved.optString("cursor").takeIf { it.isNotEmpty() }
+            token = saved.optString("token").takeIf { it.isNotEmpty() }
             val m = saved.optJSONObject("members") ?: JSONObject()
             members = m.keys().asSequence().associateWith { id ->
                 val o = m.getJSONObject(id)
@@ -46,6 +49,7 @@ class DeviceState(private val store: SecureStore, private val defaultName: Strin
             group = Group.create()
             members = emptyMap()
             cursor = null
+            token = null
             save()
         }
     }
@@ -57,7 +61,7 @@ class DeviceState(private val store: SecureStore, private val defaultName: Strin
             JSONObject()
                 .put("version", 1).put("deviceId", deviceId).put("name", name ?: "")
                 .put("key", Crypto.b64(key.private.encoded)).put("pub", Crypto.b64(key.public.encoded))
-                .put("group", group.toJson()).put("members", m).put("cursor", cursor ?: "")
+                .put("group", group.toJson()).put("members", m).put("cursor", cursor ?: "").put("token", token ?: "")
                 .toString()
         )
     }
@@ -74,6 +78,8 @@ class DeviceState(private val store: SecureStore, private val defaultName: Strin
     val displayName: String get() = synchronized(lock) { name ?: defaultName }
     val currentGroup: Group get() = synchronized(lock) { group }
     val currentCursor: String? get() = synchronized(lock) { cursor }
+    val currentToken: String? get() = synchronized(lock) { token }
+    fun setToken(value: String?) = update { token = value?.trim()?.takeIf { it.isNotEmpty() } }
 
     /** Other devices, most recently active first. */
     val memberList: List<Pair<String, Member>>

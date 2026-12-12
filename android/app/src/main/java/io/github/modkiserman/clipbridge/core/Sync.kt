@@ -23,6 +23,9 @@ import java.util.UUID
 
 enum class SyncStatus { Connecting, Online, Offline }
 
+/** A large file transfer stopped with the cancel button. */
+class TransferCancelled : Exception("전송을 취소했습니다.")
+
 data class SyncState(val status: SyncStatus, val text: String)
 
 /** Keeps this device subscribed to its group, sends clips and applies group changes. */
@@ -48,6 +51,14 @@ class Sync(private val relay: Relay, val state: DeviceState, private val platfor
     var onReceiving: ((String) -> Unit)? = null
     /** Where large files are put together while they arrive. The app points this at its cache folder. */
     var incomingDir: File = File(System.getProperty("java.io.tmpdir"), "clipbridge-incoming")
+    /** Files secret mode: progress messages say "파일" instead of the file's name. */
+    var hideNames: () -> Boolean = { false }
+    /** True while a large file is arriving, so the screen can offer to cancel it. */
+    val receivingLarge = MutableStateFlow(false)
+    @Volatile private var cancelReceive = false
+
+    /** Stops the large file arriving now, after the part being downloaded; the partial file is deleted. */
+    fun cancelReceiving() { if (receivingLarge.value) cancelReceive = true }
 
     private fun set(status: SyncStatus, text: String) {
         if (_status.value.status != status || _status.value.text != text) {
@@ -235,12 +246,15 @@ class Sync(private val relay: Relay, val state: DeviceState, private val platfor
         incomingDir.mkdirs()
         val temp = File(incomingDir, "$id.part")
         val started = System.currentTimeMillis()
+        cancelReceive = false
+        receivingLarge.value = true
         try {
             val digest = MessageDigest.getInstance("SHA-256")
             var total = 0L
             temp.outputStream().use { out ->
                 for (i in 0 until count) {
-                    onReceiving?.invoke("파일 받는 중… $name (${i + 1}/$count)")
+                    if (cancelReceive) throw TransferCancelled()
+                    onReceiving?.invoke("파일 받는 중… ${if (hideNames()) "" else "$name "}(${i + 1}/$count)")
                     val packet = relay.download(group.server, urls[i]!!, Protocol.PART_SIZE + 64L)
                     val data = Crypto.open(group.encKey, packet, Protocol.partAad(id, i))
                     val expected = if (i < count - 1) Protocol.PART_SIZE.toLong() else m.size - Protocol.PART_SIZE.toLong() * (count - 1)
@@ -253,9 +267,17 @@ class Sync(private val relay: Relay, val state: DeviceState, private val platfor
             if (total != m.size || Crypto.b64(digest.digest()) != m.sha) throw SecurityException("수신한 파일의 무결성 검사에 실패했습니다.")
             log("받음: 큰 파일 $mime ${"%.1f".format(m.size / 1048576.0)} MB (${count}조각), 내려받기 ${"%.1f".format((System.currentTimeMillis() - started) / 1000.0)}초")
             Clip(id, m.from!!, Crypto.cleanName(m.name, "기기"), m.time, mime, ByteArray(0), name, temp)
+        } catch (_: TransferCancelled) {
+            // Cancelled with the button: this file is skipped, and the next messages are read as usual.
+            temp.delete()
+            log("큰 파일 받기를 취소했습니다 (${"%.1f".format(m.size / 1048576.0)} MB).")
+            onReceiving?.invoke("파일 받기를 취소했습니다" + if (hideNames()) "." else ": $name")
+            null
         } catch (e: Exception) {
             temp.delete()
             throw e
+        } finally {
+            receivingLarge.value = false
         }
     }
 
@@ -263,7 +285,8 @@ class Sync(private val relay: Relay, val state: DeviceState, private val platfor
      * Sends a file larger than [Protocol.MAX_DATA] straight from disk: each part is read, encrypted and uploaded on its own,
      * then a clip message names the parts. Older versions ignore both.
      */
-    suspend fun sendFile(file: File, mime: String, fileName: String, id: String = UUID.randomUUID().toString(), progress: (String) -> Unit = {}) = withContext(Dispatchers.IO) {
+    /** [cancelled] is checked before each part; when it says so, [TransferCancelled] is thrown and the file is not announced. */
+    suspend fun sendFile(file: File, mime: String, fileName: String, id: String = UUID.randomUUID().toString(), cancelled: () -> Boolean = { false }, progress: (String) -> Unit = {}) = withContext(Dispatchers.IO) {
         val g = state.currentGroup
         val length = file.length()
         if (!file.isFile || length <= Protocol.MAX_DATA || length > Protocol.maxFileFor(g.server)) throw IOException("$fileName: 크기가 올바르지 않습니다.")
@@ -275,6 +298,7 @@ class Sync(private val relay: Relay, val state: DeviceState, private val platfor
         file.inputStream().use { input ->
             val buffer = ByteArray(Protocol.PART_SIZE)
             for (i in 0 until count) {
+                if (cancelled()) throw TransferCancelled()
                 progress("${i + 1}/$count")
                 val want = minOf(Protocol.PART_SIZE.toLong(), length - total).toInt()
                 var n = 0
@@ -413,9 +437,11 @@ class Sync(private val relay: Relay, val state: DeviceState, private val platfor
         resubscribe()
     }
 
-    suspend fun changeServer(server: String) {
+    /** [token] is the access token for the new server; it replaces the old one after the old server is told this device left. */
+    suspend fun changeServer(server: String, token: String? = null) {
         val value = Group.checkServer(server)
         leaveCurrent()
+        state.setToken(token)
         state.setGroup(Group.create(value), keepMembers = false)
         resubscribe()
     }

@@ -52,7 +52,7 @@ public sealed class MainForm : Form
             MessageBox.Show("저장된 연결 정보를 읽지 못해 새로 시작합니다. 다른 기기와 다시 연결해 주세요.\n\n" + e.Message, "ClipBridge", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             state = new DeviceState(AppPaths.Identity);
         }
-        Sync = new Sync(new NtfyRelay(), state);
+        Sync = new Sync(new NtfyRelay(() => state.Token), state);
         Latest = History.Items(HistoryKind.Image).Concat(History.Items(HistoryKind.Text)).OrderByDescending(i => i.Time).FirstOrDefault();
 
         Text = "ClipBridge";
@@ -69,7 +69,9 @@ public sealed class MainForm : Form
         EnableDrop(this);
 
         Sync.Received += OnReceived;
+        Sync.HideNames = () => Settings.HideFiles;
         Sync.Receiving += text => OnUi(() => SetSendStatus(text));
+        Sync.TransferChanged += () => OnUi(() => TransferChanged?.Invoke());
         Sync.StatusChanged += () => OnUi(UpdateStatus);
         History.Changed += () => OnUi(() =>
         {
@@ -438,6 +440,8 @@ public sealed class MainForm : Form
         uint sequence = WindowsClipboard.Sequence;
         if (sequence == ignoreSequence) return;
         ignoreSequence = sequence;
+        // Passwords and the like, marked by the app that copied them, are not sent or kept in the history.
+        if (Settings.SkipSensitive && WindowsClipboard.IsSensitive()) { SetSendStatus("민감한 내용(비밀번호 등)이라 보내지 않았습니다."); return; }
         (string Mime, byte[] Data)? content;
         try { content = WindowsClipboard.Read(); }
         catch (Exception e) { AppPaths.WriteLog("클립보드 읽기 실패: " + e.Message); return; }
@@ -458,6 +462,18 @@ public sealed class MainForm : Form
         outbox.Writer.TryWrite(clip);
     }
 
+    volatile CancellationTokenSource? sendCancel;
+    /// <summary>A large file started or stopped being sent or received.</summary>
+    public event Action? TransferChanged;
+    public bool TransferActive => sendCancel != null || Sync.ReceivingLarge;
+
+    /// <summary>Stops the large file being sent and the one arriving now. Parts already uploaded expire on the server.</summary>
+    public void CancelTransfer()
+    {
+        try { sendCancel?.Cancel(); } catch (ObjectDisposedException) { }
+        Sync.CancelReceive();
+    }
+
     /// <summary>Sends queued clips one after another, so nothing copied during a slow upload is lost.</summary>
     async Task SendLoop()
     {
@@ -467,21 +483,33 @@ public sealed class MainForm : Form
             string kind = clip.IsFile ? "파일" : Protocol.IsImage(clip.Mime) ? "이미지" : "텍스트";
             OnUi(() => SetSendStatus($"{kind} 보내는 중…" + (waiting > 0 ? $" (대기 {waiting}개)" : "")));
             Exception? error = null;
+            bool cancelled = false;
+            using var cancel = clip.DataPath != null ? new CancellationTokenSource() : null;
+            if (cancel != null) { sendCancel = cancel; OnUi(() => TransferChanged?.Invoke()); }
             for (int attempt = 0; attempt < 3; attempt++)
             {
                 try
                 {
                     if (clip.DataPath != null)
                         await Sync.SendFile(clip.DataPath, clip.Mime, clip.FileName!, clip.Id,
-                            new Progress<string>(p => OnUi(() => SetSendStatus($"파일 보내는 중… {clip.FileName} ({p})" + (waiting > 0 ? $" (대기 {waiting}개)" : "")))));
+                            new Progress<string>(p => OnUi(() => { if (!cancel!.IsCancellationRequested) SetSendStatus($"파일 보내는 중… {(Settings.HideFiles ? "" : clip.FileName + " ")}({p})" + (waiting > 0 ? $" (대기 {waiting}개)" : "")); })), cancel!.Token);
                     else await Sync.Send(clip.Mime, clip.Data, default, clip.Id, clip.FileName);
                     error = null;
                     break;
                 }
-                catch (Exception e) { error = e; AppPaths.WriteLog("보내기 실패: " + e.Message); await Task.Delay(TimeSpan.FromSeconds(2 + attempt * 3)); }
+                catch (OperationCanceledException) when (cancel?.IsCancellationRequested == true) { cancelled = true; error = null; break; }
+                catch (Exception e)
+                {
+                    error = e;
+                    AppPaths.WriteLog("보내기 실패: " + e.Message);
+                    try { await Task.Delay(TimeSpan.FromSeconds(2 + attempt * 3), cancel?.Token ?? default); }
+                    catch (OperationCanceledException) { cancelled = true; error = null; break; }
+                }
             }
+            if (cancel != null) { sendCancel = null; OnUi(() => TransferChanged?.Invoke()); }
             Interlocked.Decrement(ref queued);
-            OnUi(() => SetSendStatus(error == null ? $"{DateTime.Now:HH:mm:ss} {kind}을(를) 보냈습니다." : "보내지 못했습니다: " + error.Message));
+            if (cancelled) AppPaths.WriteLog("큰 파일 보내기를 취소했습니다.");
+            OnUi(() => SetSendStatus(cancelled ? "파일 보내기를 취소했습니다" + (Settings.HideFiles ? "." : $": {clip.FileName}") : error == null ? $"{DateTime.Now:HH:mm:ss} {kind}을(를) 보냈습니다." : "보내지 못했습니다: " + error.Message));
         }
     }
 

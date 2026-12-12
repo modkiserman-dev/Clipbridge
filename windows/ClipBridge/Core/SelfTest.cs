@@ -31,9 +31,12 @@ static class SelfTest
             // Persistence.
             string pathA = Path.Combine(dir, "a.dat");
             string idA;
-            using (var first = new DeviceState(pathA)) { idA = first.DeviceId; first.SetName("테스트 PC"); }
+            using (var first = new DeviceState(pathA)) { idA = first.DeviceId; first.SetName("테스트 PC"); first.SetToken(" tk_test123 "); }
             using var a = new DeviceState(pathA);
             Check(a.DeviceId == idA && a.Name == "테스트 PC", "Device identity survives reload");
+            Check(a.Token == "tk_test123" && !Encoding.UTF8.GetString(File.ReadAllBytes(pathA)).Contains("tk_test123"), "Access token is kept, encrypted with the state");
+            a.SetToken(null);
+            Check(NtfyRelay.CheckToken("  tk_abc  ") == "tk_abc" && NtfyRelay.CheckToken("") == null && await Rejects(() => Task.FromResult(NtfyRelay.CheckToken("tk a\r\nX: y"))), "Access token check refuses spaces and line breaks");
             Check(!Encoding.UTF8.GetString(File.ReadAllBytes(pathA)).Contains(a.Group.Root), "State file is DPAPI protected");
             using var b = new DeviceState(Path.Combine(dir, "b.dat"));
             using var c = new DeviceState(Path.Combine(dir, "c.dat"));

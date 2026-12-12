@@ -20,6 +20,38 @@ public sealed class NtfyRelay : IRelay
 {
     static readonly HttpClient Http = CreateClient();
 
+    /// <summary>The access token for servers that require one; read before every request, so a changed token applies at once.</summary>
+    readonly Func<string?> token;
+
+    public NtfyRelay(Func<string?>? token = null) => this.token = token ?? (() => null);
+
+    /// <summary>Checks a token typed in the settings: printable ASCII without spaces, so it is safe in an HTTP header.</summary>
+    public static string? CheckToken(string? value)
+    {
+        string t = (value ?? "").Trim();
+        if (t.Length == 0) return null;
+        if (t.Length > 200 || t.Any(c => c <= ' ' || c > '~')) throw new ArgumentException("접근 토큰에는 영문, 숫자와 기호만 쓸 수 있습니다(공백 없이).");
+        return t;
+    }
+
+    HttpRequestMessage Request(HttpMethod method, string url)
+    {
+        var request = new HttpRequestMessage(method, url);
+        string? t = token();
+        if (!string.IsNullOrEmpty(t)) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", t);
+        return request;
+    }
+
+    /// <summary>Turns the server's refusals into messages that say what to do.</summary>
+    static void Check(HttpResponseMessage response)
+    {
+        int code = (int)response.StatusCode;
+        if (code is 401 or 403) throw new UnauthorizedAccessException("중계 서버가 접근을 거부했습니다. 설정 → 고급의 접근 토큰을 확인해 주세요.");
+        if (code == 413) throw new IOException("서버가 허용하는 크기를 넘었습니다.");
+        if (code == 429) throw new IOException("중계 서버의 사용 한도에 걸렸습니다. 잠시 후 다시 시도해 주세요.");
+        response.EnsureSuccessStatusCode();
+    }
+
     static HttpClient CreateClient()
     {
         var http = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, PooledConnectionLifetime = TimeSpan.FromMinutes(5) }) { Timeout = Timeout.InfiniteTimeSpan };
@@ -33,7 +65,7 @@ public sealed class NtfyRelay : IRelay
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         timeout.CancelAfter(attachment == null ? TimeSpan.FromSeconds(20) : TimeSpan.FromMinutes(5));
-        using var request = new HttpRequestMessage(attachment == null ? HttpMethod.Post : HttpMethod.Put, TopicUrl(server, topic));
+        using var request = Request(attachment == null ? HttpMethod.Post : HttpMethod.Put, TopicUrl(server, topic));
         request.Headers.Add("Firebase", "no");
         if (attachment == null) request.Content = new StringContent(message, Encoding.ASCII, "text/plain");
         else
@@ -44,9 +76,7 @@ public sealed class NtfyRelay : IRelay
             request.Headers.Add("Message", message);
         }
         using var response = await Http.SendAsync(request, timeout.Token);
-        if ((int)response.StatusCode == 413) throw new IOException("서버가 허용하는 크기를 넘었습니다.");
-        if ((int)response.StatusCode == 429) throw new IOException("중계 서버의 사용 한도에 걸렸습니다. 잠시 후 다시 시도해 주세요.");
-        response.EnsureSuccessStatusCode();
+        Check(response);
     }
 
     static RelayEvent? Parse(string line)
@@ -70,8 +100,9 @@ public sealed class NtfyRelay : IRelay
     {
         using var watchdog = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         watchdog.CancelAfter(TimeSpan.FromSeconds(120));
-        using var response = await Http.GetAsync(TopicUrl(server, topic) + "/json?since=" + Uri.EscapeDataString(since), HttpCompletionOption.ResponseHeadersRead, watchdog.Token);
-        response.EnsureSuccessStatusCode();
+        using var request = Request(HttpMethod.Get, TopicUrl(server, topic) + "/json?since=" + Uri.EscapeDataString(since));
+        using var response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, watchdog.Token);
+        Check(response);
         await using var stream = await response.Content.ReadAsStreamAsync(watchdog.Token);
         using var reader = new StreamReader(stream, Encoding.UTF8);
         while (true)
@@ -91,7 +122,10 @@ public sealed class NtfyRelay : IRelay
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         timeout.CancelAfter(TimeSpan.FromSeconds(30));
-        string text = await Http.GetStringAsync(TopicUrl(server, topic) + "/json?poll=1&since=" + Uri.EscapeDataString(since), timeout.Token);
+        using var request = Request(HttpMethod.Get, TopicUrl(server, topic) + "/json?poll=1&since=" + Uri.EscapeDataString(since));
+        using var response = await Http.SendAsync(request, timeout.Token);
+        Check(response);
+        string text = await response.Content.ReadAsStringAsync(timeout.Token);
         var list = new List<RelayEvent>();
         foreach (string line in text.Split('\n'))
         {
@@ -107,9 +141,10 @@ public sealed class NtfyRelay : IRelay
             throw new InvalidDataException("첨부 파일 주소가 올바르지 않습니다.");
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         timeout.CancelAfter(TimeSpan.FromMinutes(5));
-        using var response = await Http.GetAsync(u, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+        using var request = Request(HttpMethod.Get, u.ToString());
+        using var response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
         if ((int)response.StatusCode == 404) throw new FileNotFoundException("첨부 파일이 만료되었습니다. 보낸 지 오래되어 서버에서 지워졌습니다.");
-        response.EnsureSuccessStatusCode();
+        Check(response);
         await using var input = await response.Content.ReadAsStreamAsync(timeout.Token);
         using var output = new MemoryStream();
         byte[] buffer = new byte[81920];

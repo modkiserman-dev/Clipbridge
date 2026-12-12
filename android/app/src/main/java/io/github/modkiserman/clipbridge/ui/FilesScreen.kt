@@ -25,6 +25,7 @@ import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -60,6 +61,8 @@ fun FilesScreen(app: App, toast: (String) -> Unit) {
     val sendStatus by app.sendStatus.collectAsState()
     val reload by app.receivedFiles.collectAsState()
     val hideFiles by app.hideFiles.collectAsState()
+    val sendingLarge by app.sendingLarge.collectAsState()
+    val receivingLarge by app.sync.receivingLarge.collectAsState()
     var received by remember { mutableStateOf<List<Files.Received>?>(null) }
     // Reloaded when coming back from the file manager too, where files may have been deleted or renamed.
     var resumed by remember { mutableIntStateOf(0) }
@@ -73,6 +76,10 @@ fun FilesScreen(app: App, toast: (String) -> Unit) {
         if (uris.isNotEmpty()) scope.launch { toast(app.shareFiles(uris)) }
     }
 
+    fun openFolder() {
+        if (!Files.openFolder(context, !received.isNullOrEmpty())) toast("파일 관리자를 열지 못했습니다. 내 파일 앱에서 받은 파일 폴더를 열어 주세요.")
+    }
+
     ScreenColumn {
         SectionCard("파일 보내기", info = "여러 개를 한 번에 골라 연결된 모든 기기로 보냅니다. 한 개당 최대 " + (if (io.github.modkiserman.clipbridge.core.Protocol.maxFileFor(app.state.currentGroup.server) > io.github.modkiserman.clipbridge.core.Protocol.MAX_DATA) "500 MB" else "14 MB(개인 중계 서버에서는 500 MB)") + "입니다. 사진을 여러 장 보낼 때도 여기를 쓰세요. 받는 기기에서는 클립보드가 아니라 받은 파일 폴더(기본: 다운로드/ClipBridge, 설정에서 변경)에 저장됩니다. 다른 앱에서 공유 → ‘ClipBridge로 보내기’를 골라도 됩니다.") {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -82,16 +89,19 @@ fun FilesScreen(app: App, toast: (String) -> Unit) {
                     catch (_: ActivityNotFoundException) { toast("사진 선택 화면을 열지 못했습니다.") }
                 }) { Text("사진·동영상 선택") }
             }
-            Text(sendStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            // In files secret mode the received files card is left out, but the folder stays one tap away here.
+            if (hideFiles) OutlinedButton(onClick = { openFolder() }) { Text("받은 파일 폴더 열기") }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(sendStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                if (sendingLarge || receivingLarge) TextButton(onClick = { app.cancelTransfer() }) { Text("전송 취소", color = MaterialTheme.colorScheme.error) }
+            }
         }
 
-        SectionCard("받은 파일", info = "다른 기기에서 받은 파일입니다. 설정에서 고른 폴더(기본: 다운로드/ClipBridge)에 저장되어 있습니다. 누르면 열립니다. 이름 바꾸기·삭제·옮기기는 ‘받은 파일 폴더 열기’로 파일 관리자에서 할 수 있습니다.") {
+        // Files secret mode: the whole received files card is left out, names included.
+        if (!hideFiles) SectionCard("받은 파일", info = "다른 기기에서 받은 파일입니다. 설정에서 고른 폴더(기본: 다운로드/ClipBridge)에 저장되어 있습니다. 누르면 열립니다. 이름 바꾸기·삭제·옮기기는 ‘받은 파일 폴더 열기’로 파일 관리자에서 할 수 있습니다.") {
             val list = received
-            OutlinedButton(onClick = {
-                if (!Files.openFolder(context, !list.isNullOrEmpty())) toast("파일 관리자를 열지 못했습니다. 내 파일 앱에서 받은 파일 폴더를 열어 주세요.")
-            }) { Text("받은 파일 폴더 열기") }
+            OutlinedButton(onClick = { openFolder() }) { Text("받은 파일 폴더 열기") }
             when {
-                hideFiles -> Unit // Files secret mode: the list is left out entirely, names included.
                 list == null -> Muted("불러오는 중…")
                 list.isEmpty() -> Muted("아직 받은 파일이 없습니다.")
                 else -> list.forEach { f ->

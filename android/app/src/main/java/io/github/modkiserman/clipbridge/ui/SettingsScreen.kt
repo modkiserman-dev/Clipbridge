@@ -116,6 +116,8 @@ fun SettingsScreen(app: App, toast: (String) -> Unit) {
     var history by remember { mutableStateOf(s.saveHistory) }
     var updates by remember { mutableStateOf(s.checkUpdates) }
     var server by remember { mutableStateOf(app.state.currentGroup.server) }
+    var token by remember { mutableStateOf(app.state.currentToken ?: "") }
+    var sensitive by remember { mutableStateOf(s.skipSensitive) }
     var checking by remember { mutableStateOf(false) }
     var folder by remember { mutableStateOf(Files.folderLabel(context)) }
     val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
@@ -168,6 +170,7 @@ fun SettingsScreen(app: App, toast: (String) -> Unit) {
                 }
             }
             ToggleRow("받았을 때 알림", "앱을 보고 있지 않을 때 받은 항목을 알려 줍니다.", notifications) { notifications = it; s.notifications = it }
+            ToggleRow("민감한 내용은 보내지 않기", "비밀번호 관리자처럼 ‘민감한 내용’이라고 표시해서 복사하는 앱의 내용은 다른 기기로 보내지도, 기록에 남기지도 않습니다.", sensitive) { sensitive = it; s.skipSensitive = it }
         }
 
         SectionCard("화면 모드") {
@@ -208,7 +211,7 @@ fun SettingsScreen(app: App, toast: (String) -> Unit) {
             val secretClipboard by app.hidePreview.collectAsState()
             val secretFiles by app.hideFiles.collectAsState()
             ToggleRow("클립보드 시크릿 모드", "홈 화면에서 ‘최근 항목’ 칸을 없앱니다. 복사와 기록은 그대로 됩니다.", secretClipboard) { s.hidePreview = it; app.hidePreview.value = it }
-            ToggleRow("파일 시크릿 모드", "파일 공유 화면에서 받은 파일 목록을 없애고, 상태 줄과 알림에도 파일 이름을 표시하지 않습니다. 파일은 그대로 저장되고, ‘받은 파일 폴더 열기’로 볼 수 있습니다.", secretFiles) { s.hideFiles = it; app.hideFiles.value = it }
+            ToggleRow("파일 시크릿 모드", "파일 공유 화면에서 받은 파일 칸을 없애고, 상태 줄과 알림에도 파일 이름을 표시하지 않습니다. 파일은 그대로 저장되고, ‘받은 파일 폴더 열기’ 버튼은 그대로 남습니다.", secretFiles) { s.hideFiles = it; app.hideFiles.value = it }
         }
 
         SectionCard("업데이트") {
@@ -231,18 +234,24 @@ fun SettingsScreen(app: App, toast: (String) -> Unit) {
                 }
             }) { Text("지금 확인") }
         }
-        SectionCard("고급", info = "중계 서버(ntfy) 주소입니다. 내용은 기기에서 암호화되므로 서버는 내용을 볼 수 없습니다. 바꾸면 이 기기는 그룹에서 빠지고, 다른 기기들도 같은 주소로 다시 연결해야 합니다.") {
+        SectionCard("고급", info = "중계 서버(ntfy) 주소와, 서버가 요구할 때 쓰는 접근 토큰입니다. 내용은 기기에서 암호화되므로 서버는 내용을 볼 수 없습니다. 주소를 바꾸면 이 기기는 그룹에서 빠지고, 다른 기기들도 같은 주소로 다시 연결해야 합니다. 토큰만 바꿀 때는 그룹이 그대로입니다.") {
             OutlinedTextField(server, { server = it }, singleLine = true, label = { Text("서버 주소") }, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(token, { token = it }, singleLine = true, label = { Text("접근 토큰 (없으면 비워 두기)") },
+                visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = {
                     scope.launch {
                         try {
                             val value = Group.checkServer(server)
-                            if (value != app.state.currentGroup.server) { app.sync.changeServer(value); toast("서버를 바꿨습니다.") }
+                            val newToken = io.github.modkiserman.clipbridge.core.NtfyRelay.checkToken(token)
+                            when {
+                                value != app.state.currentGroup.server -> { app.sync.changeServer(value, newToken); toast("서버를 바꿨습니다.") }
+                                newToken != app.state.currentToken -> { app.state.setToken(newToken); app.sync.reconnect(); toast("접근 토큰을 바꿨습니다.") }
+                            }
                         } catch (e: Exception) { toast(e.message ?: "주소가 올바르지 않습니다.") }
                     }
                 }) { Text("적용") }
-                TextButton(onClick = { server = Group.DEFAULT_SERVER }) { Text("기본값") }
+                TextButton(onClick = { server = Group.DEFAULT_SERVER; token = "" }) { Text("기본값") }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
             InfoTitle("진단 기록", "전송이 느리거나 안 될 때 공유해 주세요. 보내고 받은 시간과 크기, 오류만 들어 있고 내용은 들어 있지 않습니다.", Modifier.weight(1f))

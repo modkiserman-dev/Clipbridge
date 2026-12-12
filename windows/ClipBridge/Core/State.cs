@@ -7,7 +7,8 @@ namespace ClipBridge;
 /// <param name="Away">The device said goodbye when it closed; cleared by its next message.</param>
 public sealed record Member(string Name, string Platform, string? Pub, long LastSeen, bool Away = false);
 
-public sealed record StateData(int Version, string DeviceId, string? Name, string Key, Group Group, Dictionary<string, Member> Members, string? Cursor);
+/// <param name="Token">Access token for a relay server that requires one (sent as "Authorization: Bearer"), or null.</param>
+public sealed record StateData(int Version, string DeviceId, string? Name, string Key, Group Group, Dictionary<string, Member> Members, string? Cursor, string? Token = null);
 
 /// <summary>This device's identity, its group secret and the known members. Stored with DPAPI for the current Windows user.</summary>
 public sealed class DeviceState : IDisposable
@@ -46,6 +47,8 @@ public sealed class DeviceState : IDisposable
     public string Public => Crypto.Public(key);
     public Group Group { get { lock (sync) return data.Group; } }
     public string? Cursor { get { lock (sync) return data.Cursor; } }
+    /// <summary>Access token for the relay server, kept encrypted with the rest of this state.</summary>
+    public string? Token { get { lock (sync) return data.Token; } }
     public ECDiffieHellman Key => key;
 
     public IReadOnlyList<KeyValuePair<string, Member>> Members
@@ -75,6 +78,7 @@ public sealed class DeviceState : IDisposable
 
     public void SetName(string name) => Update(d => d with { Name = Crypto.CleanName(name, Crypto.CleanName(Environment.MachineName, "Windows PC")) });
     public void SetCursor(string? cursor) => Update(d => d with { Cursor = cursor }, notify: false);
+    public void SetToken(string? token) => Update(d => d with { Token = string.IsNullOrWhiteSpace(token) ? null : token.Trim() });
 
     /// <summary>Switches to another group (after pairing or rotation) and forgets members of the old one unless kept.</summary>
     public void SetGroup(Group group, bool keepMembers)

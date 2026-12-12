@@ -19,6 +19,8 @@ public sealed class AppSettings
     public bool HideFiles { get; set; }
     /// <summary>Where received files are saved; null for Downloads\ClipBridge.</summary>
     public string? DownloadFolder { get; set; }
+    /// <summary>Do not send what password managers and similar apps mark as sensitive.</summary>
+    public bool SkipSensitive { get; set; } = true;
     public bool TrayHintShown { get; set; }
     public string? SkippedVersion { get; set; }
 
