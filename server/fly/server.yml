@@ -29,5 +29,10 @@ visitor-request-limit-burst: 600
 visitor-request-limit-replenish: "1s"
 visitor-subscription-limit: 100
 
+# Access control: only requests with an access token may use the server (README: "접근 토큰 걸기").
+# Users and tokens live in this database on the volume, created with `ntfy user add` and `ntfy token add`.
+auth-file: "/var/lib/ntfy/user.db"
+auth-default-access: "deny-all"
+
 # ClipBridge does not use the web app.
 web-root: "disable"

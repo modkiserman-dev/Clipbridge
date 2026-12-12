@@ -30,6 +30,7 @@ fun HomeScreen(app: App, toast: (String) -> Unit, navigate: (Page) -> Unit) {
     val revision by app.revision.collectAsState()
     val status by app.sync.status.collectAsState()
     val latest by app.latest.collectAsState()
+    val secret by app.hidePreview.collectAsState()
     val members = remember(revision) { app.state.memberList }
     val uri = LocalUriHandler.current
     val sendStatus by app.sendStatus.collectAsState()
@@ -68,7 +69,8 @@ fun HomeScreen(app: App, toast: (String) -> Unit, navigate: (Page) -> Unit) {
             }
         }
 
-        SectionCard("최근 항목") {
+        // Clipboard secret mode: the whole card is left out, so nothing hints at what was shared.
+        if (!secret) SectionCard("최근 항목") {
             val item = latest
             if (item == null) Muted("아직 주고받은 항목이 없습니다.")
             else {

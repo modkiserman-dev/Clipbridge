@@ -329,6 +329,8 @@ class InputBox : Panel
 
     /// <summary>Shows grey hint text while the box is empty.</summary>
     public string Placeholder { get => Box.PlaceholderText; set => Box.PlaceholderText = value; }
+    /// <summary>Shows dots instead of the characters, for secrets such as an access token.</summary>
+    public bool Secret { get => Box.UseSystemPasswordChar; set => Box.UseSystemPasswordChar = value; }
 
     protected override void OnPaintBackground(PaintEventArgs e)
     {

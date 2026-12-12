@@ -27,6 +27,10 @@ Every device generates a group of its own on first start, so a device is always 
 
 ## Messages on the group topic
 
+When the device has an access token for the server (settings → advanced), every request to that server carries
+`Authorization: Bearer <token>`, so a server with `auth-default-access: deny-all` refuses everyone else. The token is
+per device and is not sent to other devices.
+
 Every ntfy message on the group topic has a message text of `B64(SEAL(encKey, JSON, "ClipBridge/v1/msg"))`.
 Messages that do not decrypt are ignored.
 

@@ -62,6 +62,34 @@ class Page : UserControl
         return (card, body);
     }
 
+    /// <summary>
+    /// A card whose heading has an ⓘ button: the longer explanation shows when the pointer rests on it or it is clicked,
+    /// instead of taking up room on the page (as on Android).
+    /// </summary>
+    protected static (Card Card, FlowLayoutPanel Body) NewCard(string heading, string info)
+    {
+        var (card, body) = NewCard();
+        var title = Caption(heading, Theme.Subtitle);
+        title.Margin = new Padding(0, 2, 2, 6);
+        var glyph = new Label
+        {
+            Text = "\uE946", // Segoe MDL2 / Fluent "Info".
+            Font = Theme.Icons, ForeColor = Theme.Muted, AutoSize = true, Cursor = Cursors.Hand,
+            Margin = new Padding(0, Theme.Scale(5), 0, 0), AccessibleName = "설명 보기", AccessibleRole = AccessibleRole.PushButton,
+        };
+        var tip = new ToolTip { AutoPopDelay = 30_000, InitialDelay = 200, ReshowDelay = 100 };
+        tip.SetToolTip(glyph, info);
+        glyph.MouseEnter += (_, _) => glyph.ForeColor = Theme.Text;
+        glyph.MouseLeave += (_, _) => glyph.ForeColor = Theme.Muted;
+        glyph.Click += (_, _) => tip.Show(info, glyph, 0, glyph.Height + Theme.Scale(4), 30_000);
+        glyph.Disposed += (_, _) => tip.Dispose();
+        var row = Row(title, glyph);
+        row.WrapContents = false;
+        row.Margin = Padding.Empty;
+        body.Controls.Add(row);
+        return (card, body);
+    }
+
     public virtual void OnShown() { }
 
     readonly List<Action> unwatch = new();

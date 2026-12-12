@@ -144,6 +144,15 @@ class ProtocolTest {
         }
     }
 
+    @Test fun accessTokenIsKeptAndChecked() {
+        val store = MemoryStore()
+        DeviceState(store, "A").setToken(" tk_test123 ")
+        assertEquals("tk_test123", DeviceState(store, "A").currentToken)
+        assertEquals("tk_abc", NtfyRelay.checkToken("  tk_abc  "))
+        assertNull(NtfyRelay.checkToken(""))
+        assertTrue(runCatching { NtfyRelay.checkToken("tk a\r\nX: y") }.isFailure)
+    }
+
     @Test fun fileNamesAndTypes() {
         assertEquals("evil.exe", Protocol.cleanFileName("..\\..\\Windows\\evil?.exe"))
         assertEquals("파일", Protocol.cleanFileName("..."))

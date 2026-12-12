@@ -13,6 +13,14 @@ public sealed class AppSettings
     public bool CloseToTray { get; set; } = true;
     public bool CheckUpdates { get; set; } = true;
     public bool ShowNotifications { get; set; } = true;
+    /// <summary>Clipboard secret mode: the home page leaves out the latest item.</summary>
+    public bool HidePreview { get; set; }
+    /// <summary>Files secret mode: the files page leaves out the list of received files, and file names stay out of status lines.</summary>
+    public bool HideFiles { get; set; }
+    /// <summary>Where received files are saved; null for Downloads\ClipBridge.</summary>
+    public string? DownloadFolder { get; set; }
+    /// <summary>Do not send what password managers and similar apps mark as sensitive.</summary>
+    public bool SkipSensitive { get; set; } = true;
     public bool TrayHintShown { get; set; }
     public string? SkippedVersion { get; set; }
 

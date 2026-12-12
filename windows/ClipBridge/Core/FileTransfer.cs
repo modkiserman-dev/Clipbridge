@@ -5,8 +5,13 @@ namespace ClipBridge;
 /// <summary>Saving received files, reading files to send, and the Explorer "Send to" shortcut.</summary>
 public static class FileTransfer
 {
-    /// <summary>Where received files go: Downloads\ClipBridge.</summary>
-    public static string Folder => Path.Combine(DownloadsFolder(), "ClipBridge");
+    /// <summary>Where received files go: the folder chosen in the settings, otherwise Downloads\ClipBridge.</summary>
+    public static string Folder => string.IsNullOrWhiteSpace(CustomFolder) ? DefaultFolder : CustomFolder;
+
+    public static string DefaultFolder => Path.Combine(DownloadsFolder(), "ClipBridge");
+
+    /// <summary>The folder chosen in the settings, or null.</summary>
+    public static string? CustomFolder { get; set; }
 
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     static extern int SHGetKnownFolderPath([MarshalAs(UnmanagedType.LPStruct)] Guid id, uint flags, IntPtr token, out IntPtr path);

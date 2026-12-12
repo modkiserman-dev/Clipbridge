@@ -31,9 +31,12 @@ static class SelfTest
             // Persistence.
             string pathA = Path.Combine(dir, "a.dat");
             string idA;
-            using (var first = new DeviceState(pathA)) { idA = first.DeviceId; first.SetName("테스트 PC"); }
+            using (var first = new DeviceState(pathA)) { idA = first.DeviceId; first.SetName("테스트 PC"); first.SetToken(" tk_test123 "); }
             using var a = new DeviceState(pathA);
             Check(a.DeviceId == idA && a.Name == "테스트 PC", "Device identity survives reload");
+            Check(a.Token == "tk_test123" && !Encoding.UTF8.GetString(File.ReadAllBytes(pathA)).Contains("tk_test123"), "Access token is kept, encrypted with the state");
+            a.SetToken(null);
+            Check(NtfyRelay.CheckToken("  tk_abc  ") == "tk_abc" && NtfyRelay.CheckToken("") == null && await Rejects(() => Task.FromResult(NtfyRelay.CheckToken("tk a\r\nX: y"))), "Access token check refuses spaces and line breaks");
             Check(!Encoding.UTF8.GetString(File.ReadAllBytes(pathA)).Contains(a.Group.Root), "State file is DPAPI protected");
             using var b = new DeviceState(Path.Combine(dir, "b.dat"));
             using var c = new DeviceState(Path.Combine(dir, "c.dat"));
@@ -113,6 +116,23 @@ static class SelfTest
             Check(Protocol.CleanFileName("..\\..\\Windows\\evil?.exe") == "evil.exe" && Protocol.CleanFileName("...") == "파일", "File names cannot leave the folder");
             Check(await Rejects(() => syncA.Send("application/pdf", pdf, fileName: "a/../b.pdf")), "Unsafe file names are refused");
             Check(await Rejects(() => syncA.Send("application/pdf", new byte[Protocol.MaxData + 1], fileName: "큰 파일.pdf")), "Files over the size limit are refused");
+
+            // Received files list: the shell makes a picture for a received file, on the background thread like the list does.
+            {
+                string picture = Path.Combine(downloads, "미리보기.png");
+                using (var sample = new Bitmap(120, 80))
+                {
+                    using (var paint = Graphics.FromImage(sample)) paint.Clear(Color.SteelBlue);
+                    sample.Save(picture, ImageFormat.Png);
+                }
+                var made = new TaskCompletionSource<Image?>();
+                ShellThumbnails.Request(picture, 64, image => made.TrySetResult(image));
+                using var thumb = await made.Task.WaitAsync(TimeSpan.FromSeconds(30));
+                Check(thumb != null && thumb.Width <= 64 && thumb.Height <= 64, "Received file gets a shell thumbnail");
+                FileTransfer.CustomFolder = Path.Combine(dir, "내 폴더");
+                Check(FileTransfer.Folder == FileTransfer.CustomFolder && File.Exists(FileTransfer.Save(fileClip)), "Received files go to the folder chosen in the settings");
+                FileTransfer.CustomFolder = null;
+            }
 
             // Large files: on a private relay server they travel in parts, straight from and to disk.
             using (var e = new DeviceState(Path.Combine(dir, "e.dat")))

@@ -35,6 +35,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import io.github.modkiserman.clipbridge.App
 import io.github.modkiserman.clipbridge.BuildConfig
+import io.github.modkiserman.clipbridge.Files
 import io.github.modkiserman.clipbridge.ScreenshotWatcher
 import io.github.modkiserman.clipbridge.SyncService
 import io.github.modkiserman.clipbridge.Updater
@@ -115,7 +116,21 @@ fun SettingsScreen(app: App, toast: (String) -> Unit) {
     var history by remember { mutableStateOf(s.saveHistory) }
     var updates by remember { mutableStateOf(s.checkUpdates) }
     var server by remember { mutableStateOf(app.state.currentGroup.server) }
+    var token by remember { mutableStateOf(app.state.currentToken ?: "") }
+    var sensitive by remember { mutableStateOf(s.skipSensitive) }
     var checking by remember { mutableStateOf(false) }
+    var folder by remember { mutableStateOf(Files.folderLabel(context)) }
+    val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+        if (tree == null) return@rememberLauncherForActivityResult
+        try {
+            // Kept after restarts; the previous folder's access is given back.
+            context.contentResolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            s.saveTree?.let { old -> if (old != tree.toString()) try { context.contentResolver.releasePersistableUriPermission(Uri.parse(old), Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) } catch (_: Exception) { } }
+            s.saveTree = tree.toString()
+            folder = Files.folderLabel(context)
+            app.receivedFiles.value++
+        } catch (e: Exception) { toast("이 폴더는 쓸 수 없습니다: ${e.message}") }
+    }
     val theme by app.themeMode.collectAsState()
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     val mediaPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -155,6 +170,7 @@ fun SettingsScreen(app: App, toast: (String) -> Unit) {
                 }
             }
             ToggleRow("받았을 때 알림", "앱을 보고 있지 않을 때 받은 항목을 알려 줍니다.", notifications) { notifications = it; s.notifications = it }
+            ToggleRow("민감한 내용은 보내지 않기", "비밀번호 관리자처럼 ‘민감한 내용’이라고 표시해서 복사하는 앱의 내용은 다른 기기로 보내지도, 기록에 남기지도 않습니다.", sensitive) { sensitive = it; s.skipSensitive = it }
         }
 
         SectionCard("화면 모드") {
@@ -174,6 +190,28 @@ fun SettingsScreen(app: App, toast: (String) -> Unit) {
             ToggleRow("클립보드 기록 저장", "주고받은 텍스트와 이미지를 이 기기에 보관합니다. 고정한 항목은 개수와 상관없이 남습니다.", history) { history = it; s.saveHistory = it }
             LimitRow(Icons.Outlined.TextFields, "텍스트", s.historyTexts) { s.historyTexts = it; app.history.enforce() }
             LimitRow(Icons.Outlined.Image, "이미지", s.historyImages) { s.historyImages = it; app.history.enforce() }
+        }
+
+        SectionCard("받은 파일", info = "다른 기기에서 받은 파일을 저장할 폴더입니다. 다른 폴더를 고르면 그 폴더의 파일이 모두 파일 공유 화면의 목록에 나옵니다.") {
+            Text("저장 위치: $folder")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = {
+                    try { pickFolder.launch(Files.folderTree(context)) } catch (_: android.content.ActivityNotFoundException) { toast("폴더 선택 화면을 열지 못했습니다.") }
+                }) { Text("변경") }
+                if (s.saveTree != null) TextButton(onClick = {
+                    s.saveTree?.let { old -> try { context.contentResolver.releasePersistableUriPermission(Uri.parse(old), Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) } catch (_: Exception) { } }
+                    s.saveTree = null
+                    folder = Files.folderLabel(context)
+                    app.receivedFiles.value++
+                }) { Text("기본값") }
+            }
+        }
+
+        SectionCard("시크릿 모드") {
+            val secretClipboard by app.hidePreview.collectAsState()
+            val secretFiles by app.hideFiles.collectAsState()
+            ToggleRow("클립보드 시크릿 모드", "홈 화면에서 ‘최근 항목’ 칸을 없앱니다. 복사와 기록은 그대로 됩니다.", secretClipboard) { s.hidePreview = it; app.hidePreview.value = it }
+            ToggleRow("파일 시크릿 모드", "파일 공유 화면에서 받은 파일 칸을 없애고, 상태 줄과 알림에도 파일 이름을 표시하지 않습니다. 파일은 그대로 저장되고, ‘받은 파일 폴더 열기’ 버튼은 그대로 남습니다.", secretFiles) { s.hideFiles = it; app.hideFiles.value = it }
         }
 
         SectionCard("업데이트") {
@@ -196,18 +234,24 @@ fun SettingsScreen(app: App, toast: (String) -> Unit) {
                 }
             }) { Text("지금 확인") }
         }
-        SectionCard("고급", info = "중계 서버(ntfy) 주소입니다. 내용은 기기에서 암호화되므로 서버는 내용을 볼 수 없습니다. 바꾸면 이 기기는 그룹에서 빠지고, 다른 기기들도 같은 주소로 다시 연결해야 합니다.") {
+        SectionCard("고급", info = "중계 서버(ntfy) 주소와, 서버가 요구할 때 쓰는 접근 토큰입니다. 내용은 기기에서 암호화되므로 서버는 내용을 볼 수 없습니다. 주소를 바꾸면 이 기기는 그룹에서 빠지고, 다른 기기들도 같은 주소로 다시 연결해야 합니다. 토큰만 바꿀 때는 그룹이 그대로입니다.") {
             OutlinedTextField(server, { server = it }, singleLine = true, label = { Text("서버 주소") }, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(token, { token = it }, singleLine = true, label = { Text("접근 토큰 (없으면 비워 두기)") },
+                visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = {
                     scope.launch {
                         try {
                             val value = Group.checkServer(server)
-                            if (value != app.state.currentGroup.server) { app.sync.changeServer(value); toast("서버를 바꿨습니다.") }
+                            val newToken = io.github.modkiserman.clipbridge.core.NtfyRelay.checkToken(token)
+                            when {
+                                value != app.state.currentGroup.server -> { app.sync.changeServer(value, newToken); toast("서버를 바꿨습니다.") }
+                                newToken != app.state.currentToken -> { app.state.setToken(newToken); app.sync.reconnect(); toast("접근 토큰을 바꿨습니다.") }
+                            }
                         } catch (e: Exception) { toast(e.message ?: "주소가 올바르지 않습니다.") }
                     }
                 }) { Text("적용") }
-                TextButton(onClick = { server = Group.DEFAULT_SERVER }) { Text("기본값") }
+                TextButton(onClick = { server = Group.DEFAULT_SERVER; token = "" }) { Text("기본값") }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
             InfoTitle("진단 기록", "전송이 느리거나 안 될 때 공유해 주세요. 보내고 받은 시간과 크기, 오류만 들어 있고 내용은 들어 있지 않습니다.", Modifier.weight(1f))

@@ -39,6 +39,25 @@ public static class WindowsClipboard
         }
     }
 
+    /// <summary>
+    /// True when the app that copied asked clipboard tools to leave the content alone, as password managers do: Windows'
+    /// own clipboard history and cloud clipboard honor the same marks.
+    /// </summary>
+    public static bool IsSensitive()
+    {
+        try
+        {
+            var obj = Clipboard.GetDataObject();
+            if (obj == null) return false;
+            if (obj.GetDataPresent("ExcludeClipboardContentFromMonitorProcessing") || obj.GetDataPresent("Clipboard Viewer Ignore")) return true;
+            // These two hold a 4-byte number; 0 means "do not keep" / "do not upload".
+            foreach (string format in new[] { "CanIncludeInClipboardHistory", "CanUploadToCloudClipboard" })
+                if (obj.GetDataPresent(format) && obj.GetData(format) is MemoryStream s && s.Length >= 4 && BitConverter.ToInt32(s.ToArray(), 0) == 0) return true;
+        }
+        catch { }
+        return false;
+    }
+
     /// <summary>Reads the current clipboard as PNG or text. Returns null when it holds something else.</summary>
     public static (string Mime, byte[] Data)? Read()
     {

@@ -80,6 +80,12 @@ class ClipboardBridge(private val context: Context) {
     /** True when the clipboard currently holds something ClipBridge put there itself. */
     fun holdsOwn(): Boolean = try { manager.primaryClipDescription?.extras?.getBoolean(OWN_KEY) == true } catch (_: Exception) { false }
 
+    /**
+     * True when the app that copied marked the content as sensitive, as password managers do
+     * (ClipDescription.EXTRA_IS_SENSITIVE; Android itself then hides it in the copy preview).
+     */
+    fun isSensitive(): Boolean = try { manager.primaryClipDescription?.extras?.getBoolean("android.content.extra.IS_SENSITIVE") == true } catch (_: Exception) { false }
+
     /** Reads the current clipboard. Only works while one of our activities has focus (Android 10+). */
     suspend fun read(): Pair<String, ByteArray>? = withContext(Dispatchers.IO) {
         val clip = manager.primaryClip ?: return@withContext null

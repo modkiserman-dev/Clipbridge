@@ -40,6 +40,15 @@ public sealed class Sync : IAsyncDisposable
     public event Func<Clip, bool, Task>? Received;
     /// <summary>Progress of a large file being received, for the status line.</summary>
     public event Action<string>? Receiving;
+    /// <summary>A large file started or stopped arriving.</summary>
+    public event Action? TransferChanged;
+    volatile CancellationTokenSource? receiveCancel;
+    public bool ReceivingLarge => receiveCancel != null;
+
+    /// <summary>Stops the large file that is arriving now; the partial file is deleted.</summary>
+    public void CancelReceive() { try { receiveCancel?.Cancel(); } catch (ObjectDisposedException) { } }
+    /// <summary>Files secret mode: progress messages say "파일" instead of the file's name.</summary>
+    public Func<bool> HideNames { get; set; } = () => false;
 
     public Sync(IRelay relay, DeviceState state, string platform = "windows")
     {
@@ -269,6 +278,11 @@ public sealed class Sync : IAsyncDisposable
         Directory.CreateDirectory(IncomingFolder);
         string temp = Path.Combine(IncomingFolder, m.Id + ".part");
         var watch = System.Diagnostics.Stopwatch.StartNew();
+        var outer = cancellation;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(outer);
+        receiveCancel = stop;
+        TransferChanged?.Invoke();
+        cancellation = stop.Token;
         try
         {
             using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -277,7 +291,7 @@ public sealed class Sync : IAsyncDisposable
             {
                 for (int i = 0; i < count; i++)
                 {
-                    Receiving?.Invoke($"파일 받는 중… {m.File} ({i + 1}/{count})");
+                    Receiving?.Invoke($"파일 받는 중… {(HideNames() ? "" : m.File + " ")}({i + 1}/{count})");
                     byte[] packet = await relay.Download(group.Server, urls[i]!, Protocol.PartSize + 64, cancellation);
                     byte[] data = Crypto.Open(group.EncKey, packet, Protocol.PartAad(m.Id, i));
                     long expected = i < count - 1 ? Protocol.PartSize : m.Size - (long)Protocol.PartSize * (count - 1);
@@ -291,10 +305,23 @@ public sealed class Sync : IAsyncDisposable
             AppPaths.WriteLog($"받음: 큰 파일 {m.Mime} {m.Size / 1048576.0:0.0} MB ({count}조각), 내려받기 {watch.ElapsedMilliseconds / 1000.0:0.0}초");
             return new Clip(m.Id, m.From!, Crypto.CleanName(m.Name, "기기"), m.Time, m.Mime, Array.Empty<byte>(), m.File, temp);
         }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested && !outer.IsCancellationRequested)
+        {
+            // Cancelled with the button: this file is skipped, and the next messages are read as usual.
+            TryDelete(temp);
+            AppPaths.WriteLog($"큰 파일 받기를 취소했습니다 ({m.Size / 1048576.0:0.0} MB).");
+            Receiving?.Invoke("파일 받기를 취소했습니다" + (HideNames() ? "." : $": {m.File}"));
+            return null;
+        }
         catch
         {
             TryDelete(temp);
             throw;
+        }
+        finally
+        {
+            receiveCancel = null;
+            TransferChanged?.Invoke();
         }
     }
 
@@ -457,10 +484,12 @@ public sealed class Sync : IAsyncDisposable
     }
 
     /// <summary>Moves this device (alone) to another relay server.</summary>
-    public async Task ChangeServer(string server, CancellationToken cancellation)
+    /// <param name="token">The access token for the new server; it replaces the old one after the old server is told this device left.</param>
+    public async Task ChangeServer(string server, CancellationToken cancellation, string? token = null)
     {
         server = Group.CheckServer(server);
         await LeaveCurrent(cancellation);
+        State.SetToken(token);
         State.SetGroup(Group.Create(server), keepMembers: false);
         Resubscribe();
     }

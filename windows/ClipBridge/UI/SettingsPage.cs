@@ -6,7 +6,8 @@ class SettingsPage : Page
 {
     readonly MainForm shell;
     readonly Label versionLabel;
-    readonly InputBox server = new(Theme.Scale(320));
+    readonly InputBox server = new(Theme.Scale(320)) { Placeholder = "서버 주소" };
+    readonly InputBox token = new(Theme.Scale(320)) { Placeholder = "접근 토큰 (없으면 비워 두기)", Secret = true };
 
     readonly FlowLayoutPanel list;
     readonly Label thisDevice;
@@ -42,6 +43,7 @@ class SettingsPage : Page
             try { AppSettings.StartWithWindows = v; } catch (Exception e) { shell.ShowError("자동 실행을 설정하지 못했습니다", e); }
         }));
         generalBody.Controls.Add(Toggle("창을 닫아도 작업 표시줄에서 계속 실행", "끄면 오른쪽 위 X를 눌렀을 때 프로그램이 완전히 종료되어 더 이상 주고받지 않습니다.", s.CloseToTray, v => { s.CloseToTray = v; s.Save(); }));
+        generalBody.Controls.Add(Toggle("민감한 내용은 보내지 않기", "비밀번호 관리자처럼 ‘민감한 내용’이라고 표시해서 복사하는 앱의 내용은 다른 기기로 보내지도, 기록에 남기지도 않습니다. Windows 클립보드 기록과 같은 기준입니다.", s.SkipSensitive, v => { s.SkipSensitive = v; s.Save(); }));
         generalBody.Controls.Add(Toggle("받았을 때 알림 표시", "다른 기기에서 보낸 항목이 도착하면 화면 오른쪽 아래에 알려 줍니다.", s.ShowNotifications, v => { s.ShowNotifications = v; s.Save(); }));
         var modes = new[] { ("light", "밝게"), ("system", "시스템 설정"), ("dark", "어둡게") };
         var theme = new Segmented(modes.Select(m => m.Item2).ToArray(), Math.Max(0, Array.FindIndex(modes, m => m.Item1 == s.ThemeMode)));
@@ -61,6 +63,41 @@ class SettingsPage : Page
         clipBody.Controls.Add(LimitRow(Theme.IconImage, "이미지", s.HistoryImages, v => { s.HistoryImages = v; s.Save(); shell.History.Enforce(); }));
         Column.Controls.Add(clip);
 
+        var (files, filesBody) = NewCard("받은 파일");
+        var folderLabel = Caption("", Theme.Body);
+        void ShowFolder() => folderLabel.Text = "저장 위치: " + FileTransfer.Folder;
+        ShowFolder();
+        filesBody.Controls.Add(folderLabel);
+        var change = new FlatButton("변경…");
+        change.Click += (_, _) =>
+        {
+            using var dialog = new FolderBrowserDialog { Description = "받은 파일을 저장할 폴더", UseDescriptionForTitle = true, SelectedPath = FileTransfer.Folder, ShowNewFolderButton = true };
+            if (dialog.ShowDialog(FindForm()) != DialogResult.OK || string.IsNullOrEmpty(dialog.SelectedPath)) return;
+            try
+            {
+                // Checks that files can be written there before switching.
+                string probe = Path.Combine(dialog.SelectedPath, ".clipbridge-" + Guid.NewGuid().ToString("N"));
+                File.WriteAllBytes(probe, Array.Empty<byte>());
+                File.Delete(probe);
+            }
+            catch (Exception e) { shell.ShowError("이 폴더에는 파일을 저장할 수 없습니다", e); return; }
+            s.DownloadFolder = dialog.SelectedPath;
+            s.Save();
+            FileTransfer.CustomFolder = s.DownloadFolder;
+            ShowFolder();
+        };
+        var defaultFolder = new FlatButton("기본값");
+        defaultFolder.Click += (_, _) => { s.DownloadFolder = null; s.Save(); FileTransfer.CustomFolder = null; ShowFolder(); };
+        var openFolder = new FlatButton("폴더 열기");
+        openFolder.Click += (_, _) => FileTransfer.OpenFolder();
+        filesBody.Controls.Add(Row(change, defaultFolder, openFolder));
+        Column.Controls.Add(files);
+
+        var (secret, secretBody) = NewCard("시크릿 모드");
+        secretBody.Controls.Add(Toggle("클립보드 시크릿 모드", "홈 화면에서 ‘최근 항목’ 칸을 없앱니다. 복사와 기록은 그대로 됩니다.", s.HidePreview, v => { s.HidePreview = v; s.Save(); }));
+        secretBody.Controls.Add(Toggle("파일 시크릿 모드", "파일 공유 화면에서 받은 파일 칸을 없애고, 상태 줄과 알림에도 파일 이름을 표시하지 않습니다. 파일은 그대로 저장되고, ‘받은 파일 폴더 열기’ 버튼은 그대로 남습니다.", s.HideFiles, v => { s.HideFiles = v; s.Save(); }));
+        Column.Controls.Add(secret);
+
         var (update, updateBody) = NewCard("업데이트");
         versionLabel = Caption($"현재 버전 {Updater.Current}", Theme.Body);
         updateBody.Controls.Add(versionLabel);
@@ -73,21 +110,37 @@ class SettingsPage : Page
         Column.Controls.Add(update);
 
         var (advanced, advancedBody) = NewCard("고급");
-        advancedBody.Controls.Add(Caption("중계 서버(ntfy) 주소입니다. 내용은 기기에서 암호화되므로 서버는 내용을 볼 수 없습니다. 바꾸면 이 기기는 그룹에서 빠지고, 다른 기기들도 같은 서버 주소를 입력한 뒤 다시 연결해야 합니다.", Theme.Body, Theme.Muted));
+        advancedBody.Controls.Add(Caption("중계 서버(ntfy) 주소와, 서버가 요구할 때 쓰는 접근 토큰입니다. 내용은 기기에서 암호화되므로 서버는 내용을 볼 수 없습니다. 주소를 바꾸면 이 기기는 그룹에서 빠지고, 다른 기기들도 같은 주소를 입력한 뒤 다시 연결해야 합니다. 토큰만 바꿀 때는 그룹이 그대로입니다.", Theme.Body, Theme.Muted));
         server.Text = shell.Sync.State.Group.Server;
+        token.Text = shell.Sync.State.Token ?? "";
         var apply = new FlatButton("적용");
         apply.Click += async (_, _) =>
         {
             string value;
+            string? newToken;
             try { value = Group.CheckServer(server.Text); }
             catch (Exception e) { shell.ShowError("서버 주소가 올바르지 않습니다", e); return; }
-            if (value == shell.Sync.State.Group.Server) return;
-            if (MessageBox.Show(FindForm(), "서버를 바꾸면 이 기기는 현재 그룹에서 빠집니다. 계속할까요?", "서버 변경", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK) return;
-            try { await shell.Sync.ChangeServer(value, default); } catch (Exception e) { shell.ShowError("서버를 바꾸지 못했습니다", e); }
+            try { newToken = NtfyRelay.CheckToken(token.Text); }
+            catch (Exception e) { shell.ShowError("접근 토큰이 올바르지 않습니다", e); return; }
+            bool serverChanged = value != shell.Sync.State.Group.Server;
+            if (!serverChanged && newToken == shell.Sync.State.Token) return;
+            if (serverChanged && MessageBox.Show(FindForm(), "서버를 바꾸면 이 기기는 현재 그룹에서 빠집니다. 계속할까요?", "서버 변경", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK) return;
+            if (serverChanged)
+            {
+                try { await shell.Sync.ChangeServer(value, default, newToken); } catch (Exception e) { shell.ShowError("서버를 바꾸지 못했습니다", e); }
+            }
+            else
+            {
+                shell.Sync.State.SetToken(newToken);
+                shell.Sync.Reconnect(); // The same group, now with the new token.
+            }
         };
         var reset = new FlatButton("기본값");
-        reset.Click += (_, _) => server.Text = Group.DefaultServer;
+        reset.Click += (_, _) => { server.Text = Group.DefaultServer; token.Text = ""; };
         advancedBody.Controls.Add(Row(server, apply, reset));
+        var tokenRow = Row(token);
+        tokenRow.Margin = new Padding(0, Theme.Scale(8), 0, 0);
+        advancedBody.Controls.Add(tokenRow);
         var folder = new FlatButton("데이터·로그 폴더 열기");
         folder.Click += (_, _) => Process.Start(new ProcessStartInfo("explorer.exe", $"\"{AppPaths.Root}\"") { UseShellExecute = true });
         advancedBody.Controls.Add(Row(folder));

@@ -44,6 +44,10 @@ class App : Application() {
     val updatePrompt = MutableStateFlow(false)
     /** "system", "light" or "dark"; the UI recomposes when it changes. */
     val themeMode = MutableStateFlow("system")
+    /** Clipboard secret mode: the home screen leaves out the latest item. */
+    val hidePreview = MutableStateFlow(false)
+    /** Files secret mode: the files screen leaves out the received files list, and file names stay out of status lines. */
+    val hideFiles = MutableStateFlow(false)
     /** Short text about automatic sending, shown on the home screen. */
     val sendStatus = MutableStateFlow("이 기기에서 보낸 항목은 연결된 모든 기기로 바로 갑니다.")
     /** Bumped when a file is saved to Download/ClipBridge, so the received files list reloads. */
@@ -63,6 +67,8 @@ class App : Application() {
         history = History(filesDir.resolve("history"))
         history.limit = { if (it == HistoryKind.Text) settings.historyTexts else settings.historyImages }
         themeMode.value = settings.themeMode
+        hidePreview.value = settings.hidePreview
+        hideFiles.value = settings.hideFiles
         state = try {
             DeviceState(KeystoreStore(this), defaultName())
         } catch (e: Exception) {
@@ -70,7 +76,8 @@ class App : Application() {
             getSharedPreferences(KeystoreStore.PREFS, MODE_PRIVATE).edit().clear().commit()
             DeviceState(KeystoreStore(this), defaultName())
         }
-        sync = Sync(NtfyRelay("ClipBridge-Android/" + BuildConfig.VERSION_NAME), state, "android") { log(it) }
+        sync = Sync(NtfyRelay("ClipBridge-Android/" + BuildConfig.VERSION_NAME) { state.currentToken }, state, "android") { log(it) }
+        sync.hideNames = { settings.hideFiles }
         clipboard = ClipboardBridge(this)
         _latest.value = history.latest()
         state.addListener { _revision.value++ }
@@ -133,6 +140,12 @@ class App : Application() {
         val stamp = clipboard.timestamp()
         if (!manual && stamp != 0L && stamp == settings.lastClipboardStamp) return null
         if (clipboard.holdsOwn()) { settings.lastClipboardStamp = stamp; return if (manual) "ClipBridge가 받아서 넣은 항목이라 다시 보내지 않았습니다." else null }
+        // Passwords and the like, marked by the app that copied them, are not sent or kept in the history.
+        if (settings.skipSensitive && clipboard.isSensitive()) {
+            settings.lastClipboardStamp = stamp
+            sendStatus.value = "민감한 내용(비밀번호 등)이라 보내지 않았습니다."
+            return if (manual) sendStatus.value else null
+        }
         val content = try { clipboard.read() } catch (e: Exception) { return if (manual) "클립보드를 읽지 못했습니다: ${e.message}" else null }
         settings.lastClipboardStamp = stamp
         if (content == null) return if (manual) "클립보드에 텍스트나 이미지가 없습니다." else null
@@ -176,27 +189,49 @@ class App : Application() {
         }
     }
 
+    /** True while a large file is being sent, so the screen can offer to cancel it. */
+    val sendingLarge = MutableStateFlow(false)
+    @Volatile private var cancelSend = false
+
+    /** Stops the large file being sent and the one arriving now. Parts already uploaded expire on the server. */
+    fun cancelTransfer() {
+        if (sendingLarge.value) cancelSend = true
+        sync.cancelReceiving()
+    }
+
     private suspend fun sendLoop() {
         for (clip in outbox) {
             val waiting = synchronized(this) { queued } - 1
             val kind = if (clip.isFile) "파일" else if (clip.isImage) "이미지" else "텍스트"
             sendStatus.value = "$kind 보내는 중…" + if (waiting > 0) " (대기 ${waiting}개)" else ""
             var error: Exception? = null
+            var cancelled = false
+            if (clip.dataFile != null) { cancelSend = false; sendingLarge.value = true }
             for (attempt in 0 until 3) {
                 try {
                     val file = clip.dataFile
-                    if (file != null) sync.sendFile(file, clip.mime, clip.fileName!!, clip.id) { part ->
-                        sendStatus.value = "큰 파일 보내는 중… ${clip.fileName} ($part)" + if (waiting > 0) " (대기 ${waiting}개)" else ""
+                    if (file != null) sync.sendFile(file, clip.mime, clip.fileName!!, clip.id, cancelled = { cancelSend }) { part ->
+                        if (!cancelSend) sendStatus.value = "큰 파일 보내는 중… ${if (settings.hideFiles) "" else clip.fileName + " "}($part)" + if (waiting > 0) " (대기 ${waiting}개)" else ""
                     } else sync.send(clip.mime, clip.data, clip.id, clip.fileName)
                     error = null; break
+                } catch (_: TransferCancelled) {
+                    cancelled = true; error = null; break
                 } catch (e: Exception) {
-                    error = e; log("보내기 실패: ${e.message}"); delay(2000L + attempt * 3000L)
+                    error = e; log("보내기 실패: ${e.message}")
+                    delay(2000L + attempt * 3000L)
+                    if (clip.dataFile != null && cancelSend) { cancelled = true; error = null; break }
                 }
             }
+            if (clip.dataFile != null) sendingLarge.value = false
             synchronized(this) { queued-- }
             clip.dataFile?.delete()
             val time = SimpleDateFormat("HH:mm:ss", Locale.KOREA).format(Date())
-            sendStatus.value = if (error == null) "$time ${kind}을(를) 보냈습니다." else "보내지 못했습니다: ${error.message}"
+            if (cancelled) log("큰 파일 보내기를 취소했습니다.")
+            sendStatus.value = when {
+                cancelled -> "파일 보내기를 취소했습니다" + if (settings.hideFiles) "." else ": ${clip.fileName}"
+                error == null -> "$time ${kind}을(를) 보냈습니다."
+                else -> "보내지 못했습니다: ${error.message}"
+            }
         }
     }
 
@@ -212,8 +247,8 @@ class App : Application() {
             log("파일 저장: ${saved.name}")
             receivedFiles.value++
             val time = SimpleDateFormat("HH:mm:ss", Locale.KOREA).format(Date())
-            sendStatus.value = "$time 파일을 받았습니다: ${saved.name}"
-            if (settings.notifications) Notifications.fileReceived(this, clip.fromName, saved)
+            sendStatus.value = "$time 파일을 받았습니다" + if (settings.hideFiles) "." else ": ${saved.name}"
+            if (settings.notifications) Notifications.fileReceived(this, clip.fromName, saved, settings.hideFiles)
             return
         }
         val item = if (settings.saveHistory) history.add(clip) else null
@@ -266,6 +301,20 @@ class AppSettings(context: Context) {
     var themeMode: String
         get() = prefs.getString("theme", "system") ?: "system"
         set(v) = prefs.edit().putString("theme", v).apply()
+    var hidePreview: Boolean
+        get() = prefs.getBoolean("hidePreview", false)
+        set(v) = prefs.edit().putBoolean("hidePreview", v).apply()
+    var hideFiles: Boolean
+        get() = prefs.getBoolean("hideFiles", false)
+        set(v) = prefs.edit().putBoolean("hideFiles", v).apply()
+    /** Do not send what password managers and similar apps mark as sensitive. */
+    var skipSensitive: Boolean
+        get() = prefs.getBoolean("skipSensitive", true)
+        set(v) = prefs.edit().putBoolean("skipSensitive", v).apply()
+    /** The folder received files are saved to (a document tree URI), or null for Download/ClipBridge. */
+    var saveTree: String?
+        get() = prefs.getString("saveTree", null)
+        set(v) = prefs.edit().putString("saveTree", v).apply()
     var historyTexts: Int
         get() = prefs.getInt("historyTexts", History.MAX_PER_KIND)
         set(v) = prefs.edit().putInt("historyTexts", v.coerceIn(0, History.MAX_PER_KIND)).apply()
