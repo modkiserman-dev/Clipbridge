@@ -129,6 +129,9 @@ static class Theme
         }
     }
 
+    // Segoe MDL2 / Fluent icons: Folder, Document.
+    public const string IconFolder = "\uE8B7", IconFile = "\uE8A5";
+
     /// <summary>Mixes two colors; amount 0 gives a, 1 gives b.</summary>
     public static Color Blend(Color a, Color b, double amount) => Color.FromArgb(
         (int)Math.Round(a.R + (b.R - a.R) * amount), (int)Math.Round(a.G + (b.G - a.G) * amount), (int)Math.Round(a.B + (b.B - a.B) * amount));
@@ -599,9 +602,33 @@ class NavButton : Control
     }
 }
 
-/// <summary>Borderless round refresh button, like a browser's: a thick circular arrow, with a round highlight on hover.</summary>
+/// <summary>Borderless round refresh button, like a browser's: the Material "refresh" icon, with a round highlight on hover.</summary>
 class RefreshButton : Control
 {
+    /// <summary>
+    /// The "refresh" icon from Google's Material Icons (github.com/google/material-design-icons, Apache License 2.0),
+    /// in its 24 x 24 grid. The same icon the Android app shows.
+    /// </summary>
+    static GraphicsPath Icon()
+    {
+        var path = new GraphicsPath(FillMode.Winding);
+        path.AddBezier(17.65f, 6.35f, 16.2f, 4.9f, 14.21f, 4f, 12f, 4f);
+        path.AddBezier(12f, 4f, 7.58f, 4f, 4.01f, 7.58f, 4.01f, 12f);
+        path.AddBezier(4.01f, 12f, 4.01f, 16.42f, 7.58f, 20f, 12f, 20f);
+        path.AddBezier(12f, 20f, 15.73f, 20f, 18.84f, 17.45f, 19.73f, 14f);
+        path.AddLine(19.73f, 14f, 17.65f, 14f);
+        path.AddBezier(17.65f, 14f, 16.83f, 16.33f, 14.61f, 18f, 12f, 18f);
+        path.AddBezier(12f, 18f, 8.69f, 18f, 6f, 15.31f, 6f, 12f);
+        path.AddBezier(6f, 12f, 6f, 8.69f, 8.69f, 6f, 12f, 6f);
+        path.AddBezier(12f, 6f, 13.66f, 6f, 15.14f, 6.69f, 16.22f, 7.78f);
+        path.AddLine(16.22f, 7.78f, 13f, 11f);
+        path.AddLine(13f, 11f, 20f, 11f);
+        path.AddLine(20f, 11f, 20f, 4f);
+        path.AddLine(20f, 4f, 17.65f, 6.35f);
+        path.CloseFigure();
+        return path;
+    }
+
     bool hover, pressed;
 
     public RefreshButton()
@@ -643,24 +670,13 @@ class RefreshButton : Control
         }
 
         var color = Enabled ? Theme.Text : Theme.Blend(Theme.Text, behind, 0.6);
-        float scale = Theme.Scale(100) / 100f;
-        float cx = Width / 2f, cy = Height / 2f, radius = 7f * scale;
-        // A circle open at the upper right, drawn clockwise, ending in an arrowhead.
-        const float start = 20f, sweep = 295f;
-        using (var pen = new Pen(color, 2f * scale))
-            g.DrawArc(pen, cx - radius, cy - radius, radius * 2, radius * 2, start, sweep);
-        double end = (start + sweep) * Math.PI / 180;
-        var tip = new PointF(cx + radius * (float)Math.Cos(end), cy + radius * (float)Math.Sin(end));
-        var forward = new PointF(-(float)Math.Sin(end), (float)Math.Cos(end)); // clockwise direction
-        var outward = new PointF((float)Math.Cos(end), (float)Math.Sin(end));
-        float head = 4f * scale;
-        var points = new[]
-        {
-            new PointF(tip.X + forward.X * head * 0.9f, tip.Y + forward.Y * head * 0.9f),
-            new PointF(tip.X - forward.X * head * 0.25f + outward.X * head, tip.Y - forward.Y * head * 0.25f + outward.Y * head),
-            new PointF(tip.X - forward.X * head * 0.25f - outward.X * head, tip.Y - forward.Y * head * 0.25f - outward.Y * head),
-        };
-        using var arrow = new SolidBrush(color);
-        g.FillPolygon(arrow, points);
+        float size = Theme.Scale(22);
+        using var icon = Icon();
+        using var place = new Matrix();
+        place.Translate((Width - size) / 2f, (Height - size) / 2f);
+        place.Scale(size / 24f, size / 24f);
+        icon.Transform(place);
+        using var brush = new SolidBrush(color);
+        g.FillPath(brush, icon);
     }
 }

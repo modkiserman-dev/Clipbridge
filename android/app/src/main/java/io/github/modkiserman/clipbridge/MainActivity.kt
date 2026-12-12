@@ -24,6 +24,7 @@ import kotlinx.coroutines.launch
 
 enum class Page(val title: String, val icon: ImageVector) {
     Home("홈", Icons.Filled.Home),
+    Files("파일 공유", Icons.Filled.Folder),
     History("클립보드 기록", Icons.Filled.History),
     Settings("설정", Icons.Filled.Settings),
 }
@@ -141,6 +142,7 @@ fun Shell(app: App, page: MutableState<Page>) {
             Box(Modifier.padding(padding).fillMaxSize()) {
                 when (page.value) {
                     Page.Home -> HomeScreen(app, toast) { page.value = it }
+                    Page.Files -> io.github.modkiserman.clipbridge.ui.FilesScreen(app, toast)
                     Page.History -> HistoryScreen(app, toast)
                     Page.Settings -> SettingsScreen(app, toast)
                 }

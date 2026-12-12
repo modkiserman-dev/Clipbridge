@@ -46,6 +46,8 @@ class App : Application() {
     val themeMode = MutableStateFlow("system")
     /** Short text about automatic sending, shown on the home screen. */
     val sendStatus = MutableStateFlow("이 기기에서 보낸 항목은 연결된 모든 기기로 바로 갑니다.")
+    /** Bumped when a file is saved to Download/ClipBridge, so the received files list reloads. */
+    val receivedFiles = MutableStateFlow(0)
     private val outbox = Channel<Clip>(Channel.UNLIMITED)
     @Volatile private var queued = 0
     private val logFile by lazy { File(filesDir, "log.txt") }
@@ -188,6 +190,7 @@ class App : Application() {
             // Files are saved to Download/ClipBridge, never put on the clipboard; ones sent while this device was off are saved too.
             val saved = try { kotlinx.coroutines.withContext(Dispatchers.IO) { Files.save(this@App, clip) } } catch (e: Exception) { log("파일 저장 실패: ${e.message}"); return }
             log("파일 저장: ${saved.name}")
+            receivedFiles.value++
             val time = SimpleDateFormat("HH:mm:ss", Locale.KOREA).format(Date())
             sendStatus.value = "$time 파일을 받았습니다: ${saved.name}"
             if (settings.notifications) Notifications.fileReceived(this, clip.fromName, saved)
@@ -205,15 +208,19 @@ class App : Application() {
             description = "다른 기기에서 보낸 항목을 받기 위해 연결을 유지합니다."
             setShowBadge(false)
         })
+        // A channel's badge setting cannot be changed once created, so the old one (which put a count
+        // on the app icon for every received item) is replaced by a new channel without badges.
+        nm.deleteNotificationChannel("received")
         nm.createNotificationChannel(NotificationChannel(CHANNEL_RECEIVED, "받은 항목", NotificationManager.IMPORTANCE_DEFAULT).apply {
             description = "다른 기기에서 텍스트나 이미지가 도착하면 알려 줍니다."
+            setShowBadge(false)
         })
     }
 
     companion object {
         const val TAG = "ClipBridge"
         const val CHANNEL_SERVICE = "service"
-        const val CHANNEL_RECEIVED = "received"
+        const val CHANNEL_RECEIVED = "received_quiet"
         lateinit var instance: App private set
         fun of(context: Context) = context.applicationContext as App
     }

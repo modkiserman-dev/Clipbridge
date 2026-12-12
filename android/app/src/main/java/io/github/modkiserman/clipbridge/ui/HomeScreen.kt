@@ -8,7 +8,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -18,12 +17,6 @@ import io.github.modkiserman.clipbridge.ClipboardBridge
 import io.github.modkiserman.clipbridge.Page
 import io.github.modkiserman.clipbridge.core.HistoryKind
 import io.github.modkiserman.clipbridge.core.SyncStatus
-import android.content.ActivityNotFoundException
-import android.content.Context
-import android.content.Intent
-import android.net.Uri
-import android.provider.DocumentsContract
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
 import kotlinx.coroutines.Dispatchers
@@ -42,14 +35,6 @@ fun HomeScreen(app: App, toast: (String) -> Unit, navigate: (Page) -> Unit) {
     val sendStatus by app.sendStatus.collectAsState()
     var showAdd by remember { mutableStateOf(false) }
     var showJoin by remember { mutableStateOf(false) }
-    val pickFiles = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isNotEmpty()) scope.launch { toast(app.shareFiles(uris)) }
-    }
-    val context = LocalContext.current
-    // The system file picker, opened at Download/ClipBridge; the chosen file is opened in a matching app.
-    val receivedFiles = androidx.activity.compose.rememberLauncherForActivityResult(OpenReceivedFile()) { uri ->
-        if (uri != null) openFile(context, uri, toast)
-    }
     var refreshing by remember { mutableStateOf(false) }
 
     ScreenColumn {
@@ -83,15 +68,6 @@ fun HomeScreen(app: App, toast: (String) -> Unit, navigate: (Page) -> Unit) {
             }
         }
 
-        SectionCard("파일 보내기", info = "PDF 같은 파일을 연결된 모든 기기로 보냅니다. 한 개당 최대 14 MB입니다. 다른 앱에서 공유 → ‘ClipBridge로 보내기’를 골라도 됩니다. 받은 파일은 다운로드/ClipBridge 폴더에 저장되고, ‘받은 파일 보기’나 알림을 눌러 열 수 있습니다.") {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { pickFiles.launch(arrayOf("*/*")) }) { Text("파일 선택") }
-                OutlinedButton(onClick = {
-                    try { receivedFiles.launch(arrayOf("*/*")) } catch (_: ActivityNotFoundException) { toast("파일 앱을 열지 못했습니다.") }
-                }) { Text("받은 파일 보기") }
-            }
-        }
-
         SectionCard("최근 항목") {
             val item = latest
             if (item == null) Muted("아직 주고받은 항목이 없습니다.")
@@ -119,16 +95,3 @@ fun HomeScreen(app: App, toast: (String) -> Unit, navigate: (Page) -> Unit) {
     if (showJoin) JoinDialog(app, toast) { showJoin = false }
 }
 
-/** Opens the system file picker at Download/ClipBridge, where received files are saved (Android 10 and later). */
-private class OpenReceivedFile : ActivityResultContracts.OpenDocument() {
-    override fun createIntent(context: Context, input: Array<String>): Intent = super.createIntent(context, input).apply {
-        putExtra(DocumentsContract.EXTRA_INITIAL_URI, DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Download/ClipBridge"))
-    }
-}
-
-private fun openFile(context: Context, uri: Uri, toast: (String) -> Unit) {
-    val intent = Intent(Intent.ACTION_VIEW)
-        .setDataAndType(uri, context.contentResolver.getType(uri) ?: "*/*")
-        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    try { context.startActivity(intent) } catch (_: ActivityNotFoundException) { toast("이 파일을 열 수 있는 앱이 없습니다.") }
-}

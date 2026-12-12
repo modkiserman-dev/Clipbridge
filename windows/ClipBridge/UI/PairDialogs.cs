@@ -168,7 +168,6 @@ class JoinDialog : Form
 {
     readonly MainForm shell;
     readonly TextBox codeBox = new() { Font = new Font("Consolas", 24f, FontStyle.Bold), Width = 160, MaxLength = 6, CharacterCasing = CharacterCasing.Upper, TextAlign = HorizontalAlignment.Center, BackColor = Theme.Background, ForeColor = Theme.Text };
-    readonly TextBox serverBox = new() { Width = 300, BackColor = Theme.Background, ForeColor = Theme.Text };
     readonly Label message = new() { AutoSize = true, MaximumSize = new Size(420, 0), Margin = new Padding(0, 12, 0, 0), ForeColor = Theme.Text };
     readonly Label sas = new() { AutoSize = true, Font = new Font("Consolas", 28f, FontStyle.Bold), Visible = false, ForeColor = Theme.Text };
     readonly FlatButton connect = new("연결", primary: true);
@@ -193,12 +192,6 @@ class JoinDialog : Form
         layout.Controls.Add(new Label { Text = "상대 기기의 ‘기기 추가’ 화면에 보이는 4자리 코드", Font = Theme.Subtitle, AutoSize = true });
         layout.Controls.Add(new Label { Text = "연결하면 이 PC는 상대 기기의 그룹으로 옮겨 갑니다.", AutoSize = true, ForeColor = Theme.Muted, Margin = new Padding(0, 4, 0, 10) });
         layout.Controls.Add(codeBox);
-        var advanced = new LinkLabel { Text = "고급: 중계 서버 주소", AutoSize = true, Margin = new Padding(0, 12, 0, 0), LinkColor = Theme.Accent, ActiveLinkColor = Theme.Accent };
-        serverBox.Text = Group.DefaultServer;
-        serverBox.Visible = false;
-        advanced.LinkClicked += (_, _) => serverBox.Visible = !serverBox.Visible;
-        layout.Controls.Add(advanced);
-        layout.Controls.Add(serverBox);
         layout.Controls.Add(message);
         layout.Controls.Add(sas);
         var close = new FlatButton("닫기");
@@ -221,7 +214,8 @@ class JoinDialog : Form
         message.Text = "상대 기기를 찾는 중…";
         try
         {
-            await shell.Sync.Join(serverBox.Text, codeBox.Text, number => shell.OnUi(() =>
+            // Always the relay server chosen in Settings → Advanced.
+            await shell.Sync.Join(shell.Sync.State.Group.Server, codeBox.Text, number => shell.OnUi(() =>
             {
                 sas.Text = number;
                 sas.Visible = true;

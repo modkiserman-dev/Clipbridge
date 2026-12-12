@@ -55,6 +55,32 @@ object Files {
         return Saved(file.name, FileProvider.getUriForFile(context, context.packageName + ".files", file), clip.mime)
     }
 
+    /** A file in Download/ClipBridge, for the received files list. */
+    data class Received(val name: String, val uri: Uri, val mime: String, val size: Long, val time: Long)
+
+    /** Files this app saved to Download/ClipBridge, newest first. */
+    fun listReceived(context: Context, limit: Int = 200): List<Received> {
+        val list = mutableListOf<Received>()
+        if (Build.VERSION.SDK_INT >= 29) {
+            val columns = arrayOf(MediaStore.Downloads._ID, MediaStore.Downloads.DISPLAY_NAME, MediaStore.Downloads.MIME_TYPE, MediaStore.Downloads.SIZE, MediaStore.Downloads.DATE_ADDED)
+            // Without storage permission, MediaStore lists only the files this app saved itself.
+            context.contentResolver.query(MediaStore.Downloads.EXTERNAL_CONTENT_URI, columns,
+                MediaStore.Downloads.RELATIVE_PATH + " = ?", arrayOf("$FOLDER/"), MediaStore.Downloads.DATE_ADDED + " DESC")?.use {
+                while (it.moveToNext() && list.size < limit) {
+                    val uri = android.content.ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, it.getLong(0))
+                    list += Received(it.getString(1) ?: "파일", uri, it.getString(2) ?: "application/octet-stream", it.getLong(3), it.getLong(4) * 1000)
+                }
+            }
+            return list
+        }
+        val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir, "ClipBridge")
+        dir.listFiles()?.filter { it.isFile }?.sortedByDescending { it.lastModified() }?.take(limit)?.forEach { f ->
+            val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(f.extension.lowercase()) ?: "application/octet-stream"
+            list += Received(f.name, FileProvider.getUriForFile(context, context.packageName + ".files", f), mime, f.length(), f.lastModified())
+        }
+        return list
+    }
+
     fun openIntent(saved: Saved): Intent = Intent(Intent.ACTION_VIEW)
         .setDataAndType(saved.uri, saved.mime)
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)

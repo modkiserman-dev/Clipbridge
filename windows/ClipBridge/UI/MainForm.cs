@@ -115,6 +115,7 @@ public sealed class MainForm : Form
         var entries = new (string Key, string Icon, string Label, Page Page)[]
         {
             ("home", Theme.IconHome, "홈", new HomePage(this)),
+            ("files", Theme.IconFolder, "파일 공유", new FilesPage(this)),
             ("history", Theme.IconHistory, "클립보드 기록", new HistoryPage(this)),
             ("settings", Theme.IconSettings, "설정", new SettingsPage(this)),
         };
