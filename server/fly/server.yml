@@ -1,0 +1,24 @@
+# ntfy configuration for the ClipBridge relay.
+# base-url must be the exact https address devices use: ClipBridge only downloads
+# attachments whose host matches the server address.
+base-url: "https://clipbridge-relay-f15a.fly.dev"
+listen-http: ":80"
+
+# Fly's proxy sends the real client address in Fly-Client-IP.
+behind-proxy: true
+proxy-forwarded-header: "Fly-Client-IP"
+
+# Persistent message cache, so devices can resume with ?since=<id> after a restart.
+cache-file: "/var/lib/ntfy/cache.db"
+cache-duration: "12h"
+
+# Attachments: ClipBridge sends up to 14 MiB per item (docs/PROTOCOL.md).
+attachment-cache-dir: "/var/lib/ntfy/attachments"
+attachment-file-size-limit: "20M"
+attachment-total-size-limit: "800M"
+attachment-expiry-duration: "12h"
+visitor-attachment-total-size-limit: "500M"
+visitor-attachment-daily-bandwidth-limit: "2G"
+
+# ClipBridge does not use the web app.
+web-root: "disable"
