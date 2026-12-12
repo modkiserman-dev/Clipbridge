@@ -4,23 +4,20 @@ import os, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 S = 1024
+# App colour #CC10CF.
+PURPLE = (0xCC, 0x10, 0xCF, 255)
 
 def draw(size=S, background=True, cutout=False):
     img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
     if background:
-        # Vertical blue gradient in a rounded square.
-        grad = Image.new("RGBA", (S, S))
-        gd = ImageDraw.Draw(grad)
-        for y in range(S):
-            t = y / S
-            c = (int(59 + (29 - 59) * t), int(130 + (78 - 130) * t), int(246 + (216 - 246) * t), 255)
-            gd.line([(0, y), (S, y)], fill=c)
+        # Solid purple rounded square.
+        grad = Image.new("RGBA", (S, S), PURPLE)
         mask = Image.new("L", (S, S), 0)
         ImageDraw.Draw(mask).rounded_rectangle([40, 40, S - 40, S - 40], radius=220, fill=255)
         img.paste(grad, (0, 0), mask)
     white = (255, 255, 255, 255)
-    blue = (0, 0, 0, 0) if cutout else (37, 99, 235, 255)
+    blue = (0, 0, 0, 0) if cutout else PURPLE
     # Clipboard board.
     d.rounded_rectangle([262, 230, 762, 850], radius=70, fill=white)
     # Clip at the top.
@@ -35,14 +32,10 @@ def draw(size=S, background=True, cutout=False):
     return img.resize((size, size), Image.LANCZOS)
 
 def desktop_icon(zoom=1.25):
-    """Windows icon: the blue square fills the whole canvas and the clipboard is drawn larger, so it is not
+    """Windows icon: the purple square fills the whole canvas and the clipboard is drawn larger, so it is not
     smaller than other apps' icons on the taskbar."""
     img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    grad = Image.new("RGBA", (S, S))
-    gd = ImageDraw.Draw(grad)
-    for y in range(S):
-        t = y / S
-        gd.line([(0, y), (S, y)], fill=(int(59 + (29 - 59) * t), int(130 + (78 - 130) * t), int(246 + (216 - 246) * t), 255))
+    grad = Image.new("RGBA", (S, S), PURPLE)
     mask = Image.new("L", (S, S), 0)
     ImageDraw.Draw(mask).rounded_rectangle([0, 0, S - 1, S - 1], radius=200, fill=255)
     img.paste(grad, (0, 0), mask)

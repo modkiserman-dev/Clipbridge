@@ -5,7 +5,7 @@ plugins {
 }
 
 // Version comes from the release tag (v1.2.3) in CI; local builds use the default.
-val appVersion: String = (findProperty("appVersion") as String?) ?: "0.3.3"
+val appVersion: String = (findProperty("appVersion") as String?) ?: "1.0.0"
 val versionParts = appVersion.split(".").map { it.toIntOrNull() ?: 0 } + listOf(0, 0, 0)
 
 android {
