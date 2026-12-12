@@ -114,6 +114,23 @@ static class SelfTest
             Check(await Rejects(() => syncA.Send("application/pdf", pdf, fileName: "a/../b.pdf")), "Unsafe file names are refused");
             Check(await Rejects(() => syncA.Send("application/pdf", new byte[Protocol.MaxData + 1], fileName: "큰 파일.pdf")), "Files over the size limit are refused");
 
+            // Received files list: the shell makes a picture for a received file, on the background thread like the list does.
+            {
+                string picture = Path.Combine(downloads, "미리보기.png");
+                using (var sample = new Bitmap(120, 80))
+                {
+                    using (var paint = Graphics.FromImage(sample)) paint.Clear(Color.SteelBlue);
+                    sample.Save(picture, ImageFormat.Png);
+                }
+                var made = new TaskCompletionSource<Image?>();
+                ShellThumbnails.Request(picture, 64, image => made.TrySetResult(image));
+                using var thumb = await made.Task.WaitAsync(TimeSpan.FromSeconds(30));
+                Check(thumb != null && thumb.Width <= 64 && thumb.Height <= 64, "Received file gets a shell thumbnail");
+                FileTransfer.CustomFolder = Path.Combine(dir, "내 폴더");
+                Check(FileTransfer.Folder == FileTransfer.CustomFolder && File.Exists(FileTransfer.Save(fileClip)), "Received files go to the folder chosen in the settings");
+                FileTransfer.CustomFolder = null;
+            }
+
             // Large files: on a private relay server they travel in parts, straight from and to disk.
             using (var e = new DeviceState(Path.Combine(dir, "e.dat")))
             using (var f = new DeviceState(Path.Combine(dir, "f.dat")))

@@ -44,13 +44,23 @@ class FilesPage : Page
         Disposed += (_, _) => { reload.Dispose(); watcher?.Dispose(); };
     }
 
-    public override void OnShown() { if (dirty) Fill(); }
+    string watchedFolder = "";
+    bool hidden;
+
+    public override void OnShown()
+    {
+        // The folder or the files secret mode may have changed in the settings.
+        if (watchedFolder != FileTransfer.Folder) { watcher?.Dispose(); watcher = null; StartWatching(); dirty = true; }
+        if (hidden != shell.Settings.HideFiles) dirty = true;
+        if (dirty) Fill();
+    }
 
     /// <summary>Reloads the list shortly after files appear, disappear or are renamed in the folder.</summary>
     void StartWatching()
     {
         try
         {
+            watchedFolder = FileTransfer.Folder;
             Directory.CreateDirectory(FileTransfer.Folder);
             watcher = new FileSystemWatcher(FileTransfer.Folder) { NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size };
             FileSystemEventHandler changed = (_, _) => shell.OnUi(() => { if (!IsDisposed) { reload.Stop(); reload.Start(); } });
@@ -69,6 +79,15 @@ class FilesPage : Page
     {
         dirty = false;
         filledWidth = RowWidth();
+        // Files secret mode: the list is left out entirely, names included.
+        hidden = shell.Settings.HideFiles;
+        list.Visible = empty.Visible = !hidden;
+        if (hidden)
+        {
+            foreach (Control c in list.Controls.Cast<Control>().ToList()) c.Dispose();
+            list.Controls.Clear();
+            return;
+        }
         List<FileInfo> files;
         try
         {
@@ -90,14 +109,25 @@ class FileRow : Control
 {
     readonly FileInfo file;
     readonly string meta;
+    Image? thumb;
     bool hover;
 
     public FileRow(MainForm shell, FileInfo file, int width)
     {
         this.file = file;
+        // A preview like File Explorer's (photo, first PDF page, video frame, program icon); the plain icon shows until it is ready.
+        int size = Theme.Scale(44);
+        string key = ShellThumbnails.Key(file, size);
+        thumb = ShellThumbnails.Cached(key);
+        if (thumb == null)
+            ShellThumbnails.Request(file.FullName, size, image =>
+            {
+                if (image == null) return;
+                shell.OnUi(() => { ShellThumbnails.Remember(key, image); if (!IsDisposed) { thumb = image; Invalidate(); } });
+            });
         meta = $"{FormatSize(file.Length)} · {Theme.Ago(new DateTimeOffset(file.LastWriteTimeUtc).ToUnixTimeMilliseconds())}";
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-        Size = new Size(width, Theme.Scale(52));
+        Size = new Size(width, Theme.Scale(60));
         Margin = new Padding(0, 0, 0, 2);
         Cursor = Cursors.Hand;
         AccessibleRole = AccessibleRole.PushButton;
@@ -141,8 +171,21 @@ class FileRow : Control
         }
         string ext = file.Extension.ToLowerInvariant();
         string icon = ext is ".png" or ".jpg" or ".jpeg" or ".gif" or ".webp" or ".heic" or ".bmp" ? Theme.IconImage : Theme.IconFile;
-        int pad = Theme.Scale(12), iconBox = Theme.Scale(28);
-        TextRenderer.DrawText(g, icon, Theme.Icons, new Rectangle(pad, 0, iconBox, Height), Theme.Accent, TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter);
+        int pad = Theme.Scale(10), iconBox = Theme.Scale(44);
+        var box = new Rectangle(pad, (Height - iconBox) / 2, iconBox, iconBox);
+        if (thumb != null)
+        {
+            double scale = Math.Min((double)box.Width / thumb.Width, (double)box.Height / thumb.Height);
+            int w0 = Math.Max(1, (int)(thumb.Width * scale)), h0 = Math.Max(1, (int)(thumb.Height * scale));
+            var at = new Rectangle(box.X + (box.Width - w0) / 2, box.Y + (box.Height - h0) / 2, w0, h0);
+            using var clip = Theme.Round(at, Theme.Scale(4));
+            var state = g.Save();
+            g.SetClip(clip);
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.DrawImage(thumb, at);
+            g.Restore(state);
+        }
+        else TextRenderer.DrawText(g, icon, Theme.BigIcons, box, Theme.Accent, TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter);
         int x = pad + iconBox + Theme.Scale(10), w = Width - x - pad, half = Height / 2;
         TextRenderer.DrawText(g, file.Name, Theme.Body, new Rectangle(x, 0, w, half + Theme.Scale(2)), Theme.Text, TextFormatFlags.Bottom | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
         TextRenderer.DrawText(g, meta, Theme.Small, new Rectangle(x, half + Theme.Scale(2), w, half - Theme.Scale(2)), Theme.Muted, TextFormatFlags.Top | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);

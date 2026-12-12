@@ -44,8 +44,10 @@ class App : Application() {
     val updatePrompt = MutableStateFlow(false)
     /** "system", "light" or "dark"; the UI recomposes when it changes. */
     val themeMode = MutableStateFlow("system")
-    /** Secret mode: the home screen hides the content of the latest item. */
+    /** Clipboard secret mode: the home screen leaves out the latest item. */
     val hidePreview = MutableStateFlow(false)
+    /** Files secret mode: the files screen leaves out the received files list, and file names stay out of status lines. */
+    val hideFiles = MutableStateFlow(false)
     /** Short text about automatic sending, shown on the home screen. */
     val sendStatus = MutableStateFlow("이 기기에서 보낸 항목은 연결된 모든 기기로 바로 갑니다.")
     /** Bumped when a file is saved to Download/ClipBridge, so the received files list reloads. */
@@ -66,6 +68,7 @@ class App : Application() {
         history.limit = { if (it == HistoryKind.Text) settings.historyTexts else settings.historyImages }
         themeMode.value = settings.themeMode
         hidePreview.value = settings.hidePreview
+        hideFiles.value = settings.hideFiles
         state = try {
             DeviceState(KeystoreStore(this), defaultName())
         } catch (e: Exception) {
@@ -215,8 +218,8 @@ class App : Application() {
             log("파일 저장: ${saved.name}")
             receivedFiles.value++
             val time = SimpleDateFormat("HH:mm:ss", Locale.KOREA).format(Date())
-            sendStatus.value = "$time 파일을 받았습니다: ${saved.name}"
-            if (settings.notifications) Notifications.fileReceived(this, clip.fromName, saved)
+            sendStatus.value = "$time 파일을 받았습니다" + if (settings.hideFiles) "." else ": ${saved.name}"
+            if (settings.notifications) Notifications.fileReceived(this, clip.fromName, saved, settings.hideFiles)
             return
         }
         val item = if (settings.saveHistory) history.add(clip) else null
@@ -272,6 +275,13 @@ class AppSettings(context: Context) {
     var hidePreview: Boolean
         get() = prefs.getBoolean("hidePreview", false)
         set(v) = prefs.edit().putBoolean("hidePreview", v).apply()
+    var hideFiles: Boolean
+        get() = prefs.getBoolean("hideFiles", false)
+        set(v) = prefs.edit().putBoolean("hideFiles", v).apply()
+    /** The folder received files are saved to (a document tree URI), or null for Download/ClipBridge. */
+    var saveTree: String?
+        get() = prefs.getString("saveTree", null)
+        set(v) = prefs.edit().putString("saveTree", v).apply()
     var historyTexts: Int
         get() = prefs.getInt("historyTexts", History.MAX_PER_KIND)
         set(v) = prefs.edit().putInt("historyTexts", v.coerceIn(0, History.MAX_PER_KIND)).apply()

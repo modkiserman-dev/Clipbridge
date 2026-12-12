@@ -40,6 +40,7 @@ public sealed class MainForm : Form
     {
         this.startHidden = startHidden;
         Settings = AppSettings.Load();
+        FileTransfer.CustomFolder = Settings.DownloadFolder;
         History = new History(AppPaths.History) { Limit = k => k == HistoryKind.Text ? Settings.HistoryTexts : Settings.HistoryImages };
         DeviceState state;
         try { state = new DeviceState(AppPaths.Identity); }
@@ -400,8 +401,8 @@ public sealed class MainForm : Form
                     // Files are saved, never put on the clipboard. Ones that arrived while this PC was off are saved too.
                     string path = FileTransfer.Save(clip);
                     AppPaths.WriteLog($"파일 저장: {path}");
-                    Toast($"{clip.FromName}에서 파일 받음", $"{Path.GetFileName(path)} · 다운로드\\ClipBridge 폴더에 저장했습니다. 눌러서 보기", path);
-                    SetSendStatus($"{DateTime.Now:HH:mm:ss} 파일을 받았습니다: {Path.GetFileName(path)}");
+                    Toast($"{clip.FromName}에서 파일 받음", (Settings.HideFiles ? "" : $"{Path.GetFileName(path)} · ") + "받은 파일 폴더에 저장했습니다. 눌러서 보기", path);
+                    SetSendStatus($"{DateTime.Now:HH:mm:ss} 파일을 받았습니다" + (Settings.HideFiles ? "." : $": {Path.GetFileName(path)}"));
                     done.TrySetResult();
                     return;
                 }

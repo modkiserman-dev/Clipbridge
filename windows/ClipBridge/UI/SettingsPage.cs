@@ -57,10 +57,44 @@ class SettingsPage : Page
 
         var (clip, clipBody) = NewCard("클립보드 기록");
         clipBody.Controls.Add(Toggle("클립보드 기록 저장", "주고받은 텍스트와 이미지를 이 PC에 보관합니다. 고정한 항목은 개수와 상관없이 남습니다.", s.SaveHistory, v => { s.SaveHistory = v; s.Save(); }));
-        clipBody.Controls.Add(Toggle("시크릿 모드", "홈 화면의 ‘최근 항목’에 내용을 보여 주지 않습니다. 화면을 다른 사람과 같이 볼 때 켜 두세요. 복사와 기록은 그대로 됩니다.", s.HidePreview, v => { s.HidePreview = v; s.Save(); }));
         clipBody.Controls.Add(LimitRow(Theme.IconText, "텍스트", s.HistoryTexts, v => { s.HistoryTexts = v; s.Save(); shell.History.Enforce(); }));
         clipBody.Controls.Add(LimitRow(Theme.IconImage, "이미지", s.HistoryImages, v => { s.HistoryImages = v; s.Save(); shell.History.Enforce(); }));
         Column.Controls.Add(clip);
+
+        var (files, filesBody) = NewCard("받은 파일");
+        var folderLabel = Caption("", Theme.Body);
+        void ShowFolder() => folderLabel.Text = "저장 위치: " + FileTransfer.Folder;
+        ShowFolder();
+        filesBody.Controls.Add(folderLabel);
+        var change = new FlatButton("변경…");
+        change.Click += (_, _) =>
+        {
+            using var dialog = new FolderBrowserDialog { Description = "받은 파일을 저장할 폴더", UseDescriptionForTitle = true, SelectedPath = FileTransfer.Folder, ShowNewFolderButton = true };
+            if (dialog.ShowDialog(FindForm()) != DialogResult.OK || string.IsNullOrEmpty(dialog.SelectedPath)) return;
+            try
+            {
+                // Checks that files can be written there before switching.
+                string probe = Path.Combine(dialog.SelectedPath, ".clipbridge-" + Guid.NewGuid().ToString("N"));
+                File.WriteAllBytes(probe, Array.Empty<byte>());
+                File.Delete(probe);
+            }
+            catch (Exception e) { shell.ShowError("이 폴더에는 파일을 저장할 수 없습니다", e); return; }
+            s.DownloadFolder = dialog.SelectedPath;
+            s.Save();
+            FileTransfer.CustomFolder = s.DownloadFolder;
+            ShowFolder();
+        };
+        var defaultFolder = new FlatButton("기본값");
+        defaultFolder.Click += (_, _) => { s.DownloadFolder = null; s.Save(); FileTransfer.CustomFolder = null; ShowFolder(); };
+        var openFolder = new FlatButton("폴더 열기");
+        openFolder.Click += (_, _) => FileTransfer.OpenFolder();
+        filesBody.Controls.Add(Row(change, defaultFolder, openFolder));
+        Column.Controls.Add(files);
+
+        var (secret, secretBody) = NewCard("시크릿 모드");
+        secretBody.Controls.Add(Toggle("클립보드 시크릿 모드", "홈 화면에서 ‘최근 항목’ 칸을 없앱니다. 복사와 기록은 그대로 됩니다.", s.HidePreview, v => { s.HidePreview = v; s.Save(); }));
+        secretBody.Controls.Add(Toggle("파일 시크릿 모드", "파일 공유 화면에서 받은 파일 목록을 없애고, 상태 줄에도 파일 이름을 표시하지 않습니다. 파일은 그대로 저장되고, ‘받은 파일 폴더 열기’로 볼 수 있습니다.", s.HideFiles, v => { s.HideFiles = v; s.Save(); }));
+        Column.Controls.Add(secret);
 
         var (update, updateBody) = NewCard("업데이트");
         versionLabel = Caption($"현재 버전 {Updater.Current}", Theme.Body);

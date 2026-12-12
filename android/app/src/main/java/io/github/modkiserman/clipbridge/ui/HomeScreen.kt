@@ -69,14 +69,13 @@ fun HomeScreen(app: App, toast: (String) -> Unit, navigate: (Page) -> Unit) {
             }
         }
 
-        SectionCard("최근 항목") {
+        // Clipboard secret mode: the whole card is left out, so nothing hints at what was shared.
+        if (!secret) SectionCard("최근 항목") {
             val item = latest
             if (item == null) Muted("아직 주고받은 항목이 없습니다.")
             else {
                 Muted("${item.origin} · ${ago(item.time)}")
-                // Secret mode: say what kind of item it is, but not what it holds.
-                if (secret) Muted((if (item.kind == HistoryKind.Image) "이미지" else "텍스트") + " · 시크릿 모드라서 내용을 숨겼습니다.")
-                else if (item.kind == HistoryKind.Image) {
+                if (item.kind == HistoryKind.Image) {
                     var bitmap by remember(item.id) { mutableStateOf<Bitmap?>(null) }
                     LaunchedEffect(item.id) { bitmap = withContext(Dispatchers.IO) { ClipboardBridge.thumbnail(app.history.file(item), 1080) } }
                     bitmap?.let { Image(it.asImageBitmap(), contentDescription = "받은 이미지", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp)) }

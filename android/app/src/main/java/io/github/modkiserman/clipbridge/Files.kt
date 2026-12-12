@@ -26,6 +26,11 @@ object Files {
 
     fun save(context: Context, clip: Clip): Saved {
         val name = Protocol.cleanFileName(clip.fileName)
+        val tree = folderTree(context)
+        if (tree != null) {
+            // The folder chosen in the settings. If it is gone or no longer allowed, the default folder is used.
+            try { return saveToTree(context, tree, name, clip) } catch (e: Exception) { App.of(context).log("선택한 폴더에 저장하지 못해 기본 폴더에 저장합니다: ${e.message}") }
+        }
         if (Build.VERSION.SDK_INT >= 29) {
             val resolver = context.contentResolver
             val values = ContentValues().apply {
@@ -59,6 +64,36 @@ object Files {
         return Saved(file.name, FileProvider.getUriForFile(context, context.packageName + ".files", file), clip.mime)
     }
 
+    /** The folder chosen in the settings (a document tree this app may write to), or null for Download/ClipBridge. */
+    fun folderTree(context: Context): Uri? = App.of(context).settings.saveTree?.let(Uri::parse)
+
+    private fun treeFolder(tree: Uri): Uri = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+
+    /** A readable name for the save folder, for the settings screen. */
+    fun folderLabel(context: Context): String {
+        val tree = folderTree(context) ?: return "다운로드/ClipBridge (기본)"
+        val id = try { DocumentsContract.getTreeDocumentId(tree) } catch (_: Exception) { return tree.toString() }
+        val volume = id.substringBefore(':')
+        val path = id.substringAfter(':', "")
+        return (if (volume == "primary") "내장 저장공간" else "SD 카드") + if (path.isEmpty()) "" else "/$path"
+    }
+
+    private fun saveToTree(context: Context, tree: Uri, name: String, clip: Clip): Saved {
+        val resolver = context.contentResolver
+        // The type is taken from the name's extension, so the storage does not add a second one ("a.csv.txt").
+        val type = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase()) ?: "application/octet-stream"
+        val uri = DocumentsContract.createDocument(resolver, treeFolder(tree), type, name) ?: throw IOException("파일을 만들지 못했습니다.")
+        try {
+            resolver.openOutputStream(uri)?.use { out -> write(clip, out) } ?: throw IOException("파일을 쓰지 못했습니다.")
+        } catch (e: Exception) {
+            try { DocumentsContract.deleteDocument(resolver, uri) } catch (_: Exception) { }
+            throw e
+        }
+        clip.dataFile?.delete()
+        val saved = resolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } ?: name
+        return Saved(saved, uri, clip.mime)
+    }
+
     /** Writes a received file's content: from memory, or streamed from the temporary file a large file was put together in. */
     private fun write(clip: Clip, out: java.io.OutputStream) {
         val source = clip.dataFile
@@ -71,6 +106,22 @@ object Files {
     /** Files this app saved to Download/ClipBridge, newest first. */
     fun listReceived(context: Context, limit: Int = 200): List<Received> {
         val list = mutableListOf<Received>()
+        val tree = folderTree(context)
+        if (tree != null) {
+            // Everything in the chosen folder (not only what ClipBridge saved), newest first.
+            val id = DocumentsContract.getTreeDocumentId(tree)
+            val columns = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE, DocumentsContract.Document.COLUMN_SIZE, DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+            context.contentResolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, id), columns, null, null, null)?.use {
+                while (it.moveToNext()) {
+                    val mime = it.getString(2) ?: "application/octet-stream"
+                    val name = it.getString(1) ?: continue
+                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR || name.startsWith(".")) continue
+                    list += Received(name, DocumentsContract.buildDocumentUriUsingTree(tree, it.getString(0)), mime, it.getLong(3), it.getLong(4))
+                }
+            }
+            return list.sortedByDescending { it.time }.take(limit)
+        }
         if (Build.VERSION.SDK_INT >= 29) {
             val columns = arrayOf(MediaStore.Downloads._ID, MediaStore.Downloads.DISPLAY_NAME, MediaStore.Downloads.MIME_TYPE, MediaStore.Downloads.SIZE, MediaStore.Downloads.DATE_ADDED)
             // Without storage permission, MediaStore lists only the files this app saved itself.
@@ -97,7 +148,11 @@ object Files {
      */
     fun openFolder(context: Context, hasFiles: Boolean): Boolean {
         val intents = mutableListOf<Intent>()
-        if (Build.VERSION.SDK_INT >= 29) {
+        val tree = folderTree(context)
+        if (tree != null) {
+            val folder = DocumentsContract.buildDocumentUri(tree.authority, DocumentsContract.getTreeDocumentId(tree))
+            intents += Intent(Intent.ACTION_VIEW).setDataAndType(folder, DocumentsContract.Document.MIME_TYPE_DIR)
+        } else if (Build.VERSION.SDK_INT >= 29) {
             val folder = DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:" + if (hasFiles) FOLDER else "Download")
             intents += Intent(Intent.ACTION_VIEW).setDataAndType(folder, DocumentsContract.Document.MIME_TYPE_DIR)
         }
@@ -107,6 +162,48 @@ object Files {
             catch (_: ActivityNotFoundException) { } catch (_: SecurityException) { }
         }
         return false
+    }
+
+    private val thumbnails = object : android.util.LruCache<String, android.graphics.Bitmap>(16 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: android.graphics.Bitmap) = value.byteCount
+    }
+
+    /** A preview of a received file like the file manager's: photo, video frame or first PDF page, at most [px] pixels on its longer side. */
+    fun thumbnail(context: Context, file: Received, px: Int): android.graphics.Bitmap? {
+        val key = "${file.uri}|${file.time}|${file.size}|$px"
+        thumbnails.get(key)?.let { return it }
+        val bitmap = try {
+            when {
+                file.mime.startsWith("image/") -> android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(context.contentResolver, file.uri)) { decoder, info, _ ->
+                    val scale = px.toFloat() / maxOf(info.size.width, info.size.height)
+                    if (scale < 1f) decoder.setTargetSize(maxOf(1, (info.size.width * scale).toInt()), maxOf(1, (info.size.height * scale).toInt()))
+                    decoder.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+                }
+                file.mime.startsWith("video/") -> {
+                    val retriever = android.media.MediaMetadataRetriever()
+                    try {
+                        retriever.setDataSource(context, file.uri)
+                        retriever.getScaledFrameAtTime(-1, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC, px, px)
+                    } finally { retriever.release() }
+                }
+                file.mime == "application/pdf" -> context.contentResolver.openFileDescriptor(file.uri, "r")?.use { fd ->
+                    val renderer = android.graphics.pdf.PdfRenderer(fd)
+                    try {
+                        val page = renderer.openPage(0)
+                        try {
+                            val scale = px.toFloat() / maxOf(page.width, page.height)
+                            val bitmap = android.graphics.Bitmap.createBitmap(maxOf(1, (page.width * scale).toInt()), maxOf(1, (page.height * scale).toInt()), android.graphics.Bitmap.Config.ARGB_8888)
+                            bitmap.eraseColor(android.graphics.Color.WHITE) // PDF pages are drawn on a transparent background.
+                            page.render(bitmap, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            bitmap
+                        } finally { page.close() }
+                    } finally { renderer.close() }
+                }
+                else -> null
+            }
+        } catch (_: Throwable) { null } ?: return null
+        thumbnails.put(key, bitmap)
+        return bitmap
     }
 
     fun openIntent(saved: Saved): Intent = Intent(Intent.ACTION_VIEW)

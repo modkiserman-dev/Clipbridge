@@ -16,6 +16,7 @@ class HomePage : Page
     readonly FlatButton copyLatest = new("다시 복사") { Visible = false };
     readonly RefreshButton reconnect = new() { Margin = Padding.Empty };
     readonly ToolTip tips = new();
+    readonly Card latestCard;
     HistoryItem? latest;
 
     public HomePage(MainForm shell) : base("홈")
@@ -61,7 +62,7 @@ class HomePage : Page
         startBody.Controls.Add(Row(add, join, app));
         Column.Controls.Add(startCard);
 
-        var (latestCard, latestBody) = NewCard("최근 항목");
+        (latestCard, var latestBody) = NewCard("최근 항목");
         latestMeta = Caption("", Theme.Small, Theme.Muted);
         latestText = Caption("아직 주고받은 항목이 없습니다.", Theme.Body, Theme.Muted);
         latestBody.Controls.Add(latestMeta);
@@ -109,6 +110,8 @@ class HomePage : Page
     void ShowLatest()
     {
         if (IsDisposed) return;
+        // Clipboard secret mode: the whole card is left out, so nothing hints at what was shared.
+        latestCard.Visible = !shell.Settings.HidePreview;
         latest = shell.Latest;
         var old = preview.Image;
         preview.Image = null;
@@ -116,15 +119,7 @@ class HomePage : Page
         if (latest == null) { copyLatest.Visible = false; preview.Visible = false; return; }
         latestMeta.Text = $"{latest.Origin} · {Theme.Ago(latest.Time)}";
         copyLatest.Visible = true;
-        if (shell.Settings.HidePreview)
-        {
-            // Secret mode: say what kind of item it is, but not what it holds.
-            preview.Visible = false;
-            latestText.Visible = true;
-            latestText.Text = (latest.Kind == HistoryKind.Image ? "이미지" : "텍스트") + " · 시크릿 모드라서 내용을 숨겼습니다.";
-            latestText.ForeColor = Theme.Muted;
-        }
-        else if (latest.Kind == HistoryKind.Image)
+        if (latest.Kind == HistoryKind.Image)
         {
             preview.Image = Thumbnails.Load(shell.History.ImagePath(latest), 720);
             preview.Visible = preview.Image != null;

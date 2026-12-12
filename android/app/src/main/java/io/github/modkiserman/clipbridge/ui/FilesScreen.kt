@@ -4,7 +4,12 @@ import android.content.ActivityNotFoundException
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.material.icons.Icons
@@ -29,7 +34,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
@@ -49,6 +59,7 @@ fun FilesScreen(app: App, toast: (String) -> Unit) {
     val context = LocalContext.current
     val sendStatus by app.sendStatus.collectAsState()
     val reload by app.receivedFiles.collectAsState()
+    val hideFiles by app.hideFiles.collectAsState()
     var received by remember { mutableStateOf<List<Files.Received>?>(null) }
     // Reloaded when coming back from the file manager too, where files may have been deleted or renamed.
     var resumed by remember { mutableIntStateOf(0) }
@@ -63,7 +74,7 @@ fun FilesScreen(app: App, toast: (String) -> Unit) {
     }
 
     ScreenColumn {
-        SectionCard("파일 보내기", info = "여러 개를 한 번에 골라 연결된 모든 기기로 보냅니다. 한 개당 최대 " + (if (io.github.modkiserman.clipbridge.core.Protocol.maxFileFor(app.state.currentGroup.server) > io.github.modkiserman.clipbridge.core.Protocol.MAX_DATA) "500 MB" else "14 MB(개인 중계 서버에서는 500 MB)") + "입니다. 사진을 여러 장 보낼 때도 여기를 쓰세요. 받는 기기에서는 클립보드가 아니라 다운로드/ClipBridge 폴더에 저장됩니다. 다른 앱에서 공유 → ‘ClipBridge로 보내기’를 골라도 됩니다.") {
+        SectionCard("파일 보내기", info = "여러 개를 한 번에 골라 연결된 모든 기기로 보냅니다. 한 개당 최대 " + (if (io.github.modkiserman.clipbridge.core.Protocol.maxFileFor(app.state.currentGroup.server) > io.github.modkiserman.clipbridge.core.Protocol.MAX_DATA) "500 MB" else "14 MB(개인 중계 서버에서는 500 MB)") + "입니다. 사진을 여러 장 보낼 때도 여기를 쓰세요. 받는 기기에서는 클립보드가 아니라 받은 파일 폴더(기본: 다운로드/ClipBridge, 설정에서 변경)에 저장됩니다. 다른 앱에서 공유 → ‘ClipBridge로 보내기’를 골라도 됩니다.") {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = { pickFiles.launch(arrayOf("*/*")) }) { Text("파일 선택") }
                 OutlinedButton(onClick = {
@@ -74,17 +85,18 @@ fun FilesScreen(app: App, toast: (String) -> Unit) {
             Text(sendStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
 
-        SectionCard("받은 파일", info = "다른 기기에서 받은 파일입니다. 다운로드/ClipBridge 폴더에 저장되어 있습니다. 누르면 열립니다. 이름 바꾸기·삭제·옮기기는 ‘받은 파일 폴더 열기’로 파일 관리자에서 할 수 있습니다.") {
+        SectionCard("받은 파일", info = "다른 기기에서 받은 파일입니다. 설정에서 고른 폴더(기본: 다운로드/ClipBridge)에 저장되어 있습니다. 누르면 열립니다. 이름 바꾸기·삭제·옮기기는 ‘받은 파일 폴더 열기’로 파일 관리자에서 할 수 있습니다.") {
             val list = received
             OutlinedButton(onClick = {
-                if (!Files.openFolder(context, !list.isNullOrEmpty())) toast("파일 관리자를 열지 못했습니다. 내 파일 앱에서 다운로드/ClipBridge 폴더를 열어 주세요.")
+                if (!Files.openFolder(context, !list.isNullOrEmpty())) toast("파일 관리자를 열지 못했습니다. 내 파일 앱에서 받은 파일 폴더를 열어 주세요.")
             }) { Text("받은 파일 폴더 열기") }
             when {
+                hideFiles -> Unit // Files secret mode: the list is left out entirely, names included.
                 list == null -> Muted("불러오는 중…")
                 list.isEmpty() -> Muted("아직 받은 파일이 없습니다.")
                 else -> list.forEach { f ->
                     ListItem(
-                        leadingContent = { Icon(iconFor(f.mime), contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                        leadingContent = { FilePreview(f) },
                         headlineContent = { Text(f.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         supportingContent = { Text("${size(f.size)} · ${ago(f.time)}") },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
@@ -96,6 +108,21 @@ fun FilesScreen(app: App, toast: (String) -> Unit) {
                 }
             }
         }
+    }
+}
+
+/** A preview like the file manager's (photo, video frame, first PDF page); the type's icon until it is ready, or when there is none. */
+@Composable
+private fun FilePreview(f: Files.Received) {
+    val context = LocalContext.current
+    val px = with(LocalDensity.current) { 56.dp.roundToPx() }
+    var bitmap by remember(f.uri, f.time) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    LaunchedEffect(f.uri, f.time) { bitmap = withContext(Dispatchers.IO) { Files.thumbnail(context, f, px) } }
+    Box(Modifier.size(56.dp).clip(RoundedCornerShape(6.dp)), contentAlignment = Alignment.Center) {
+        val b = bitmap
+        if (b != null) Image(b.asImageBitmap(), contentDescription = null, modifier = Modifier.fillMaxSize(),
+            contentScale = if (f.mime == "application/pdf") ContentScale.Fit else ContentScale.Crop)
+        else Icon(iconFor(f.mime), contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(32.dp))
     }
 }
 

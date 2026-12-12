@@ -33,14 +33,14 @@ object Notifications {
             .build()
 
     /** A received file: tapping the notification opens it. */
-    fun fileReceived(context: Context, from: String, saved: Files.Saved) {
+    fun fileReceived(context: Context, from: String, saved: Files.Saved, hideName: Boolean = false) {
         if (context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         val open = android.app.PendingIntent.getActivity(context, saved.uri.hashCode(), Files.openIntent(saved),
             android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT)
         val n = NotificationCompat.Builder(context, App.CHANNEL_RECEIVED)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("${from}에서 파일 받음")
-            .setContentText("${saved.name} · 다운로드/ClipBridge에 저장했습니다.")
+            .setContentText((if (hideName) "" else "${saved.name} · ") + "받은 파일 폴더에 저장했습니다.")
             .setAutoCancel(true)
             .setBadgeIconType(NotificationCompat.BADGE_ICON_NONE)
             .setContentIntent(open)
