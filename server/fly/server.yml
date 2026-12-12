@@ -12,13 +12,16 @@ proxy-forwarded-header: "Fly-Client-IP"
 cache-file: "/var/lib/ntfy/cache.db"
 cache-duration: "12h"
 
-# Attachments: ClipBridge sends up to 14 MiB per item (docs/PROTOCOL.md).
+# Attachments: ClipBridge sends up to 14 MiB per attachment; files up to 500 MiB travel as
+# 8 MiB parts, each a separate attachment (docs/PROTOCOL.md). Attachments are kept 12 hours,
+# so the total must hold a few large files at once; the volume needs to be about 3 GB.
 attachment-cache-dir: "/var/lib/ntfy/attachments"
 attachment-file-size-limit: "20M"
-attachment-total-size-limit: "800M"
+attachment-total-size-limit: "2500M"
 attachment-expiry-duration: "12h"
-visitor-attachment-total-size-limit: "500M"
-visitor-attachment-daily-bandwidth-limit: "2G"
+# Devices on the same home network count as one visitor, so these cover every device.
+visitor-attachment-total-size-limit: "2G"
+visitor-attachment-daily-bandwidth-limit: "10G"
 
 # Request limits per visitor (IP address). Devices on the same home network count as one
 # visitor, and the defaults (60 at once, then 1 every 5 s) were easy to hit while pairing.

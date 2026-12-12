@@ -114,7 +114,7 @@ class NtfyRelay(private val userAgent: String) : Relay {
         try {
             when (c.responseCode) {
                 200 -> runInterruptible { readLimited(c.inputStream, max) }
-                404 -> throw FileNotFoundException("첨부 파일이 만료되었습니다(3시간 보관).")
+                404 -> throw FileNotFoundException("첨부 파일이 만료되었습니다. 보낸 지 오래되어 서버에서 지워졌습니다.")
                 else -> throw IOException("첨부 파일을 받지 못했습니다 (${c.responseCode})")
             }
         } finally { c.disconnect() }

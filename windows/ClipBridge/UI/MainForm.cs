@@ -68,6 +68,7 @@ public sealed class MainForm : Form
         EnableDrop(this);
 
         Sync.Received += OnReceived;
+        Sync.Receiving += text => OnUi(() => SetSendStatus(text));
         Sync.StatusChanged += () => OnUi(UpdateStatus);
         History.Changed += () => OnUi(() =>
         {
@@ -246,7 +247,7 @@ public sealed class MainForm : Form
         if (paths.Count > 0) SendFiles(paths);
     }
 
-    /// <summary>Queues files for every connected device. Problems (folders, files over 14 MB) are shown together.</summary>
+    /// <summary>Queues files for every connected device. Problems (folders, files that are too big) are shown together.</summary>
     public void SendFiles(IEnumerable<string> paths)
     {
         var problems = new List<string>();
@@ -255,9 +256,10 @@ public sealed class MainForm : Form
         {
             try
             {
-                var (mime, data, name) = FileTransfer.Read(path);
+                var (mime, data, name, _) = FileTransfer.Read(path, Protocol.MaxFileFor(Sync.State.Group.Server));
                 if (Sync.State.Members.Count == 0) throw new InvalidOperationException("연결된 기기가 없습니다.");
-                Enqueue(new Clip(Guid.NewGuid().ToString(), Sync.State.DeviceId, Sync.State.Name, Crypto.Now, mime, data, name));
+                // A large file stays on disk and is sent in parts (DataPath); a small one goes in one piece.
+                Enqueue(new Clip(Guid.NewGuid().ToString(), Sync.State.DeviceId, Sync.State.Name, Crypto.Now, mime, data ?? Array.Empty<byte>(), name, data == null ? Path.GetFullPath(path) : null));
                 count++;
             }
             catch (Exception e) { problems.Add(e.Message); }
@@ -466,7 +468,15 @@ public sealed class MainForm : Form
             Exception? error = null;
             for (int attempt = 0; attempt < 3; attempt++)
             {
-                try { await Sync.Send(clip.Mime, clip.Data, default, clip.Id, clip.FileName); error = null; break; }
+                try
+                {
+                    if (clip.DataPath != null)
+                        await Sync.SendFile(clip.DataPath, clip.Mime, clip.FileName!, clip.Id,
+                            new Progress<string>(p => OnUi(() => SetSendStatus($"파일 보내는 중… {clip.FileName} ({p})" + (waiting > 0 ? $" (대기 {waiting}개)" : "")))));
+                    else await Sync.Send(clip.Mime, clip.Data, default, clip.Id, clip.FileName);
+                    error = null;
+                    break;
+                }
                 catch (Exception e) { error = e; AppPaths.WriteLog("보내기 실패: " + e.Message); await Task.Delay(TimeSpan.FromSeconds(2 + attempt * 3)); }
             }
             Interlocked.Decrement(ref queued);

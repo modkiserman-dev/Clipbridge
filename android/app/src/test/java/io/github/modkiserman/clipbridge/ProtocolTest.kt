@@ -112,6 +112,38 @@ class ProtocolTest {
         }
     }
 
+    @Test fun largeFileTravelsInParts() = runBlocking {
+        val relay = MemoryRelay()
+        val e = DeviceState(MemoryStore(), "E"); val f = DeviceState(MemoryStore(), "F")
+        e.setGroup(Group.create("https://relay.example"), keepMembers = false)
+        f.setGroup(e.currentGroup, keepMembers = false)
+        val dir = Files.createTempDirectory("cb-parts").toFile()
+        val syncE = Sync(relay, e, "windows"); val syncF = Sync(relay, f)
+        syncF.incomingDir = java.io.File(dir, "incoming")
+        val got = java.util.Collections.synchronizedList(mutableListOf<Clip>())
+        syncF.onReceived = { clip, _ -> got.add(clip) }
+        listOf(syncE, syncF).forEach { it.start() }
+        try {
+            val big = ByteArray(Protocol.PART_SIZE * 2 + 12345).also { java.util.Random(7).nextBytes(it) }
+            val file = java.io.File(dir, "큰 영상.mp4").apply { writeBytes(big) }
+            syncE.sendFile(file, "video/mp4", "큰 영상.mp4")
+            withTimeout(20_000) { while (got.none { it.dataFile != null }) delay(20) }
+            val clip = got.first { it.dataFile != null }
+            assertEquals("큰 영상.mp4", clip.fileName)
+            assertTrue("large file is put together byte-for-byte", clip.dataFile!!.readBytes().contentEquals(big))
+
+            // The public ntfy.sh keeps the old limit.
+            val g = DeviceState(MemoryStore(), "G")
+            val syncG = Sync(relay, g)
+            assertEquals(Group.DEFAULT_SERVER, g.currentGroup.server)
+            assertTrue(runCatching { syncG.sendFile(file, "video/mp4", "큰 영상.mp4") }.isFailure)
+            syncG.close()
+        } finally {
+            listOf(syncE, syncF).forEach { it.close() }
+            dir.deleteRecursively()
+        }
+    }
+
     @Test fun fileNamesAndTypes() {
         assertEquals("evil.exe", Protocol.cleanFileName("..\\..\\Windows\\evil?.exe"))
         assertEquals("파일", Protocol.cleanFileName("..."))

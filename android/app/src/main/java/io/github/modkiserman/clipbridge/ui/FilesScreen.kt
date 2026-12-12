@@ -57,7 +57,7 @@ fun FilesScreen(app: App, toast: (String) -> Unit) {
     }
 
     ScreenColumn {
-        SectionCard("파일 보내기", info = "여러 개를 한 번에 골라 연결된 모든 기기로 보냅니다. 한 개당 최대 14 MB입니다. 사진을 여러 장 보낼 때도 여기를 쓰세요. 받는 기기에서는 클립보드가 아니라 다운로드/ClipBridge 폴더에 저장됩니다. 다른 앱에서 공유 → ‘ClipBridge로 보내기’를 골라도 됩니다.") {
+        SectionCard("파일 보내기", info = "여러 개를 한 번에 골라 연결된 모든 기기로 보냅니다. 한 개당 최대 " + (if (io.github.modkiserman.clipbridge.core.Protocol.maxFileFor(app.state.currentGroup.server) > io.github.modkiserman.clipbridge.core.Protocol.MAX_DATA) "500 MB" else "14 MB(개인 중계 서버에서는 500 MB)") + "입니다. 사진을 여러 장 보낼 때도 여기를 쓰세요. 받는 기기에서는 클립보드가 아니라 다운로드/ClipBridge 폴더에 저장됩니다. 다른 앱에서 공유 → ‘ClipBridge로 보내기’를 골라도 됩니다.") {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = { pickFiles.launch(arrayOf("*/*")) }) { Text("파일 선택") }
                 OutlinedButton(onClick = {

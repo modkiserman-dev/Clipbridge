@@ -36,12 +36,23 @@ Messages that do not decrypt are ignored.
 | `bye` | `from`, `name`, `time` (the app is closing: show it as offline) |
 | `leave` | `from`, `name`, `time` |
 | `clip` | `id` (UUID), `from`, `name`, `time`, `mime` (`text/plain`/`image/png`/`image/jpeg`, or any type for a file), `size`, `sha` (B64 SHA-256 of the raw data), `text` (inline UTF-8 text) **or** `blob: true`, optional `file` (file name: the clip is a file, saved to Downloads/ClipBridge instead of the clipboard), optional `ask: true` |
+| `part` | `id` (the file's clip id), `from`, `time`, `part` (0-based index), `parts` (count); attachment is one part of a large file |
 | `rotate` | `from`, `time`, `eph` (B64 SPKI of an ephemeral P-256 key), `keys` (map device id → `B64(SEAL(HKDF(ECDH(eph, devicePub), "ClipBridge/v1/rotate"), newRoot, "ClipBridge/v1/rotate:" + deviceId))`), `removed` (device ids) |
 
 `time` is Unix milliseconds. Text up to 2048 UTF-8 bytes is sent inline. Larger text and images are sent as an
 ntfy attachment (HTTP `PUT` with `Filename: clip.bin` and the encrypted message in the `Message` header). The
 attachment body is `SEAL(encKey, raw, "ClipBridge/v1/blob:" + id)`. Receivers check `size` and `sha`.
 Maximum raw size is 14 MiB (ntfy.sh limits attachments to 15 MB).
+
+Large files (over 14 MiB, at most 500 MiB) are sent only when the group's server is not `https://ntfy.sh`. The file
+is split into parts of 8 MiB (8388608 bytes; the last part holds the rest). Each part is published as a `part`
+message whose attachment is `SEAL(encKey, chunk, "ClipBridge/v1/part:" + id + ":" + index)`. After the last part,
+a `clip` message announces the file: `id`, `from`, `name`, `time`, `mime`, `size`, `sha` (of the whole file), `file`
+and `parts` = ceil(size / 8 MiB), with neither `text` nor an attachment. The receiver reads the topic's last 12 hours
+(`?poll=1&since=12h`), takes the `part` messages with the same `id`, `from` and `parts`, downloads them in order,
+checks each part's size, and checks `size` and `sha` of the whole. Parts are written to a temporary file, never held
+whole in memory. Older versions ignore `part` messages and a `clip` with `parts` that they cannot read.
+A device does not deliver back a large file whose `sha` equals one it sent in the last 10 minutes.
 
 Receivers ignore their own messages and remember the last ntfy message id to resume with `?since=<id>`.
 A device also ignores, for 10 minutes, a clip whose content equals one it sent itself (another device copied it and

@@ -20,7 +20,7 @@ class FilesPage : Page
         this.shell = shell;
 
         var (sendCard, sendBody) = NewCard("파일 보내기");
-        sendBody.Controls.Add(Caption("여러 개를 한 번에 골라 연결된 모든 기기로 보냅니다(한 개당 최대 14 MB). 사진을 여러 장 보낼 때도 여기를 쓰세요. 받는 기기에서는 클립보드가 아니라 다운로드\\ClipBridge 폴더에 저장됩니다. 창에 끌어다 놓거나, 탐색기에서 오른쪽 클릭 → 보내기 → ClipBridge를 골라도 됩니다.", Theme.Body, Theme.Muted));
+        sendBody.Controls.Add(Caption("여러 개를 한 번에 골라 연결된 모든 기기로 보냅니다(한 개당 최대 14 MB, 개인 중계 서버에서는 500 MB). 사진을 여러 장 보낼 때도 여기를 쓰세요. 받는 기기에서는 클립보드가 아니라 다운로드\\ClipBridge 폴더에 저장됩니다. 창에 끌어다 놓거나, 탐색기에서 오른쪽 클릭 → 보내기 → ClipBridge를 골라도 됩니다.", Theme.Body, Theme.Muted));
         var pick = new FlatButton("파일 선택", primary: true);
         pick.Click += (_, _) => shell.ChooseFilesToSend();
         sendBody.Controls.Add(Row(pick));

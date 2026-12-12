@@ -25,7 +25,10 @@ public static class FileTransfer
         return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
     }
 
-    /// <summary>Saves a received file under a name that does not overwrite anything, and returns its path.</summary>
+    /// <summary>
+    /// Saves a received file under a name that does not overwrite anything, and returns its path.
+    /// A large file that arrived in parts is moved from its temporary place instead of written again.
+    /// </summary>
     public static string Save(Clip clip, string? folder = null)
     {
         folder ??= Folder;
@@ -37,22 +40,30 @@ public static class FileTransfer
         {
             try
             {
-                using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write)) stream.Write(clip.Data);
+                if (clip.DataPath != null) File.Move(clip.DataPath, path, overwrite: false);
+                else using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write)) stream.Write(clip.Data);
                 return path;
             }
             catch (IOException) when (File.Exists(path) && n < 1000) { path = Path.Combine(folder, $"{stem} ({n}){ext}"); }
         }
     }
 
-    /// <summary>Reads a file to send. Throws with a readable message when it is a folder, empty or too big.</summary>
-    public static (string Mime, byte[] Data, string Name) Read(string path)
+    public static string Megabytes(long bytes) => $"{bytes / 1048576.0:0.#} MB";
+
+    /// <summary>
+    /// Reads a file to send. Throws with a readable message when it is a folder, empty or over <paramref name="max"/>.
+    /// Files over <see cref="Protocol.MaxData"/> are not read into memory: Data is null and they are sent in parts from disk.
+    /// </summary>
+    public static (string Mime, byte[]? Data, string Name, long Length) Read(string path, long max)
     {
         if (Directory.Exists(path)) throw new InvalidDataException($"{Path.GetFileName(path)}: 폴더는 보낼 수 없습니다.");
         var info = new FileInfo(path);
         if (!info.Exists) throw new FileNotFoundException($"{info.Name}: 파일을 찾지 못했습니다.");
         if (info.Length == 0) throw new InvalidDataException($"{info.Name}: 빈 파일입니다.");
-        if (info.Length > Protocol.MaxData) throw new InvalidDataException($"{info.Name}: {info.Length / 1048576.0:0.#} MB라서 보낼 수 없습니다. 최대 14 MB입니다.");
-        return (MimeFor(info.Name), File.ReadAllBytes(path), Protocol.CleanFileName(info.Name));
+        if (info.Length > max)
+            throw new InvalidDataException($"{info.Name}: {Megabytes(info.Length)}라서 보낼 수 없습니다. 최대 {Megabytes(max)}입니다." +
+                (max == Protocol.MaxData ? " 개인 중계 서버를 쓰면 500 MB까지 보낼 수 있습니다." : ""));
+        return (MimeFor(info.Name), info.Length <= Protocol.MaxData ? File.ReadAllBytes(path) : null, Protocol.CleanFileName(info.Name), info.Length);
     }
 
     static readonly Dictionary<string, string> Types = new(StringComparer.OrdinalIgnoreCase)

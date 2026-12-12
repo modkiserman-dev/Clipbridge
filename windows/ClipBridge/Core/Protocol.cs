@@ -111,11 +111,26 @@ public sealed record Message
     public bool? Ask { get; init; }
     /// <summary>On a clip: the file name when the clip is a file (PDF and so on) rather than clipboard content.</summary>
     public string? File { get; init; }
+    /// <summary>On a large file's clip and on each of its "part" messages: how many parts the file was split into.</summary>
+    public int? Parts { get; init; }
+    /// <summary>On a "part" message: which part (0-based) its attachment holds.</summary>
+    public int? Part { get; init; }
 }
 
 public static class Protocol
 {
     public const int MaxData = 14 * 1024 * 1024;
+    /// <summary>Files larger than <see cref="MaxData"/> travel in parts of this size, each a separate encrypted attachment.</summary>
+    public const int PartSize = 8 * 1024 * 1024;
+    /// <summary>Largest file on a private relay server. On the public ntfy.sh, files stay within <see cref="MaxData"/>.</summary>
+    public const long MaxFile = 500L * 1024 * 1024;
+
+    public static long MaxFileFor(string server) =>
+        string.Equals(server.TrimEnd('/'), Group.DefaultServer, StringComparison.OrdinalIgnoreCase) ? MaxData : MaxFile;
+
+    public static int PartCount(long size) => (int)((size + PartSize - 1) / PartSize);
+
+    public static string PartAad(string id, int part) => $"ClipBridge/v1/part:{id}:{part}";
     public const int MaxInlineText = 2048;
     public const int MaxPixels = 50_000_000;
     public const string MsgAad = "ClipBridge/v1/msg";
@@ -226,7 +241,11 @@ public static class Protocol
 }
 
 /// <summary>Clip content after decryption.</summary>
-public sealed record Clip(string Id, string From, string FromName, long Time, string Mime, byte[] Data, string? FileName = null)
+/// <summary>
+/// Clipboard content or a file. A large file is not held in memory: <see cref="DataPath"/> names the file on disk
+/// (the file to send, or the received file in a temporary folder) and <see cref="Data"/> is empty.
+/// </summary>
+public sealed record Clip(string Id, string From, string FromName, long Time, string Mime, byte[] Data, string? FileName = null, string? DataPath = null)
 {
     public string AsText() => Encoding.UTF8.GetString(Data);
     public bool IsFile => FileName != null;
