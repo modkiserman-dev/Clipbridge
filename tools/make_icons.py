@@ -6,13 +6,25 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 S = 1024
 # App colour #CC10CF.
 PURPLE = (0xCC, 0x10, 0xCF, 255)
+# Gradient ends: same hue, lighter and darker by the same amount as the old blue icon (#3B82F6 to #1D4ED8 around #2563EB).
+TOP = (0xEA, 0x13, 0xED)
+BOTTOM = (0xB3, 0x0E, 0xB6)
+
+def gradient():
+    """Vertical gradient, lighter at the top and darker at the bottom, passing through PURPLE near the middle."""
+    grad = Image.new("RGBA", (S, S))
+    gd = ImageDraw.Draw(grad)
+    for y in range(S):
+        t = y / S
+        gd.line([(0, y), (S, y)], fill=tuple(int(a + (b - a) * t) for a, b in zip(TOP, BOTTOM)) + (255,))
+    return grad
 
 def draw(size=S, background=True, cutout=False):
     img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
     if background:
-        # Solid purple rounded square.
-        grad = Image.new("RGBA", (S, S), PURPLE)
+        # Purple gradient in a rounded square.
+        grad = gradient()
         mask = Image.new("L", (S, S), 0)
         ImageDraw.Draw(mask).rounded_rectangle([40, 40, S - 40, S - 40], radius=220, fill=255)
         img.paste(grad, (0, 0), mask)
@@ -35,7 +47,7 @@ def desktop_icon(zoom=1.25):
     """Windows icon: the purple square fills the whole canvas and the clipboard is drawn larger, so it is not
     smaller than other apps' icons on the taskbar."""
     img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    grad = Image.new("RGBA", (S, S), PURPLE)
+    grad = gradient()
     mask = Image.new("L", (S, S), 0)
     ImageDraw.Draw(mask).rounded_rectangle([0, 0, S - 1, S - 1], radius=200, fill=255)
     img.paste(grad, (0, 0), mask)
