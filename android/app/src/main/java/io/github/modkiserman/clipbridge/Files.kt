@@ -10,7 +10,6 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
 import io.github.modkiserman.clipbridge.core.Clip
-import io.github.modkiserman.clipbridge.core.NtfyRelay
 import io.github.modkiserman.clipbridge.core.Protocol
 import java.io.File
 import java.io.IOException
@@ -35,12 +34,13 @@ object Files {
             // MediaStore picks a free name ("report (1).pdf") when the file already exists.
             val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: throw IOException("다운로드 폴더에 저장하지 못했습니다.")
             try {
-                resolver.openOutputStream(uri)?.use { it.write(clip.data) } ?: throw IOException("파일을 쓰지 못했습니다.")
+                resolver.openOutputStream(uri)?.use { out -> write(clip, out) } ?: throw IOException("파일을 쓰지 못했습니다.")
                 resolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
             } catch (e: Exception) {
                 resolver.delete(uri, null, null)
                 throw e
             }
+            clip.dataFile?.delete()
             val saved = resolver.query(uri, arrayOf(MediaStore.Downloads.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } ?: name
             return Saved(saved, uri, clip.mime)
         }
@@ -51,16 +51,58 @@ object Files {
         var file = File(dir, name)
         var n = 2
         while (file.exists()) file = File(dir, "$stem ($n)$ext").also { n++ }
-        file.writeBytes(clip.data)
+        file.outputStream().use { write(clip, it) }
+        clip.dataFile?.delete()
         return Saved(file.name, FileProvider.getUriForFile(context, context.packageName + ".files", file), clip.mime)
+    }
+
+    /** Writes a received file's content: from memory, or streamed from the temporary file a large file was put together in. */
+    private fun write(clip: Clip, out: java.io.OutputStream) {
+        val source = clip.dataFile
+        if (source == null) out.write(clip.data) else source.inputStream().use { it.copyTo(out, 1 shl 16) }
+    }
+
+    /** A file in Download/ClipBridge, for the received files list. */
+    data class Received(val name: String, val uri: Uri, val mime: String, val size: Long, val time: Long)
+
+    /** Files this app saved to Download/ClipBridge, newest first. */
+    fun listReceived(context: Context, limit: Int = 200): List<Received> {
+        val list = mutableListOf<Received>()
+        if (Build.VERSION.SDK_INT >= 29) {
+            val columns = arrayOf(MediaStore.Downloads._ID, MediaStore.Downloads.DISPLAY_NAME, MediaStore.Downloads.MIME_TYPE, MediaStore.Downloads.SIZE, MediaStore.Downloads.DATE_ADDED)
+            // Without storage permission, MediaStore lists only the files this app saved itself.
+            context.contentResolver.query(MediaStore.Downloads.EXTERNAL_CONTENT_URI, columns,
+                MediaStore.Downloads.RELATIVE_PATH + " = ?", arrayOf("$FOLDER/"), MediaStore.Downloads.DATE_ADDED + " DESC")?.use {
+                while (it.moveToNext() && list.size < limit) {
+                    val uri = android.content.ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, it.getLong(0))
+                    list += Received(it.getString(1) ?: "파일", uri, it.getString(2) ?: "application/octet-stream", it.getLong(3), it.getLong(4) * 1000)
+                }
+            }
+            return list
+        }
+        val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir, "ClipBridge")
+        dir.listFiles()?.filter { it.isFile }?.sortedByDescending { it.lastModified() }?.take(limit)?.forEach { f ->
+            val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(f.extension.lowercase()) ?: "application/octet-stream"
+            list += Received(f.name, FileProvider.getUriForFile(context, context.packageName + ".files", f), mime, f.length(), f.lastModified())
+        }
+        return list
     }
 
     fun openIntent(saved: Saved): Intent = Intent(Intent.ACTION_VIEW)
         .setDataAndType(saved.uri, saved.mime)
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
 
-    /** Reads a picked or shared file. Throws with a readable message when it is empty or over the limit. */
-    fun read(context: Context, uri: Uri): Triple<String, ByteArray, String> {
+    /** A picked or shared file, read for sending: small ones in [data], large ones copied to [file] in the cache folder. */
+    class Picked(val mime: String, val data: ByteArray, val name: String?, val file: File? = null)
+
+    fun megabytes(size: Long) = "%.1f".format(size / 1048576.0)
+
+    /**
+     * Reads a picked or shared file. Up to [Protocol.MAX_DATA] it is read into memory; larger ones, up to [max],
+     * are copied to a temporary file so they are never held whole in memory. Throws with a readable message when
+     * it is empty or over the limit.
+     */
+    fun read(context: Context, uri: Uri, max: Long = Protocol.MAX_DATA.toLong()): Picked {
         val resolver = context.contentResolver
         var name: String? = null
         var size = -1L
@@ -71,11 +113,44 @@ object Files {
             }
         }
         val clean = Protocol.cleanFileName(name ?: uri.lastPathSegment)
-        if (size > Protocol.MAX_DATA) throw IOException("$clean: ${"%.1f".format(size / 1048576.0)} MB라서 보낼 수 없습니다. 최대 14 MB입니다.")
-        val data = resolver.openInputStream(uri)?.use {
-            try { NtfyRelay.readLimited(it, Protocol.MAX_DATA.toLong()) } catch (e: Exception) { throw IOException("$clean: 14 MB보다 커서 보낼 수 없습니다.") }
-        } ?: throw IOException("$clean: 파일을 읽지 못했습니다.")
-        if (data.isEmpty()) throw IOException("$clean: 빈 파일입니다.")
-        return Triple(Protocol.cleanMime(resolver.getType(uri)), data, clean)
+        fun tooBig(): IOException = IOException("$clean: ${if (size > 0) megabytes(size) + " MB라서 " else ""}보낼 수 없습니다. 최대 ${max / 1048576} MB입니다." +
+            if (max <= Protocol.MAX_DATA) " 설정의 개인 중계 서버를 쓰면 500 MB까지 보낼 수 있습니다." else "")
+        if (size > max) throw tooBig()
+        val mime = Protocol.cleanMime(resolver.getType(uri))
+        val input = resolver.openInputStream(uri) ?: throw IOException("$clean: 파일을 읽지 못했습니다.")
+        return input.use { stream ->
+            // Read up to the in-memory limit; if the file goes on, it is a large file and the rest goes to a temporary file.
+            val head = ByteArray(Protocol.MAX_DATA + 1)
+            var n = 0
+            while (n < head.size) { val r = stream.read(head, n, head.size - n); if (r < 0) break; n += r }
+            if (n == 0) throw IOException("$clean: 빈 파일입니다.")
+            if (n <= Protocol.MAX_DATA) return Picked(mime, head.copyOf(n), clean)
+            if (max <= Protocol.MAX_DATA) throw tooBig()
+            val dir = File(context.cacheDir, "outgoing").apply { mkdirs() }
+            val temp = File.createTempFile("send", ".tmp", dir)
+            try {
+                var total = n.toLong()
+                temp.outputStream().use { out ->
+                    out.write(head, 0, n)
+                    val buffer = ByteArray(1 shl 16)
+                    while (true) {
+                        val r = stream.read(buffer)
+                        if (r < 0) break
+                        total += r
+                        if (total > max) throw tooBig()
+                        out.write(buffer, 0, r)
+                    }
+                }
+                return Picked(mime, ByteArray(0), clean, temp)
+            } catch (e: Exception) {
+                temp.delete()
+                throw e
+            }
+        }
+    }
+
+    /** Removes temporary copies left by sends that were cut off. */
+    fun cleanOutgoing(context: Context) {
+        try { File(context.cacheDir, "outgoing").listFiles()?.forEach { it.delete() } } catch (_: Exception) { }
     }
 }

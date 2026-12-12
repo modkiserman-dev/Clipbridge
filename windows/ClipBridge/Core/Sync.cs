@@ -38,6 +38,8 @@ public sealed class Sync : IAsyncDisposable
     public event Action? StatusChanged;
     /// <summary>A clip from another device. The flag is true when it is recent enough to put on the clipboard.</summary>
     public event Func<Clip, bool, Task>? Received;
+    /// <summary>Progress of a large file being received, for the status line.</summary>
+    public event Action<string>? Receiving;
 
     public Sync(IRelay relay, DeviceState state, string platform = "windows")
     {
@@ -55,7 +57,13 @@ public sealed class Sync : IAsyncDisposable
         StatusChanged?.Invoke();
     }
 
-    public void Start() => loop ??= Task.Run(Run);
+    public void Start()
+    {
+        if (loop != null) return;
+        // Leftovers of large files whose download was cut off when the app last closed.
+        try { if (Directory.Exists(IncomingFolder)) foreach (string f in Directory.EnumerateFiles(IncomingFolder, "*.part")) TryDelete(f); } catch { }
+        loop = Task.Run(Run);
+    }
 
     async Task Run()
     {
@@ -195,11 +203,12 @@ public sealed class Sync : IAsyncDisposable
                     if (m.Ask == true && m.Time > Crypto.Now - 600_000) await SendHello(cancellation);
                     var clip = await ReadClip(group, m, ev, cancellation);
                     if (clip == null) break;
-                    string key = Protocol.EchoKey(clip.Mime, clip.Data, clip.FileName);
+                    string key = clip.DataPath != null ? "f:" + m.Sha : Protocol.EchoKey(clip.Mime, clip.Data, clip.FileName);
                     if (Remembered(sentKeys, key))
                     {
                         // Another device copied what this one sent and sent it back: nothing new here.
                         AppPaths.WriteLog($"되돌아온 항목은 무시했습니다 ({clip.FromName}).");
+                        if (clip.DataPath != null) TryDelete(clip.DataPath);
                         break;
                     }
                     Remember(receivedKeys, key);
@@ -216,6 +225,7 @@ public sealed class Sync : IAsyncDisposable
 
     async Task<Clip?> ReadClip(Group group, Message m, RelayEvent ev, CancellationToken cancellation)
     {
+        if (m.Parts != null) return await ReadParts(group, m, cancellation);
         if (m.Id == null || !Guid.TryParse(m.Id, out _) || m.Mime == null || m.Sha == null || m.Size <= 0 || m.Size > Protocol.MaxData) return null;
         byte[] data;
         if (m.Blob == true)
@@ -230,6 +240,108 @@ public sealed class Sync : IAsyncDisposable
         if (data.Length != m.Size || Crypto.Sha(data) != m.Sha) throw new CryptographicException("수신한 내용의 무결성 검사에 실패했습니다.");
         Protocol.ValidateContent(m.Mime, data, m.File);
         return new Clip(m.Id, m.From!, Crypto.CleanName(m.Name, "기기"), m.Time, m.Mime, data, m.File);
+    }
+
+    /// <summary>Where large files are put together while they arrive, before they are moved to Downloads.</summary>
+    public static string IncomingFolder => Path.Combine(AppPaths.Root, "incoming");
+
+    /// <summary>
+    /// A large file: its parts were published as "part" messages just before this clip. They are found by reading the
+    /// topic's recent messages, downloaded one at a time, decrypted and written to a temporary file, never held whole in memory.
+    /// </summary>
+    async Task<Clip?> ReadParts(Group group, Message m, CancellationToken cancellation)
+    {
+        if (m.Id == null || !Guid.TryParse(m.Id, out _) || m.Mime == null || m.Sha == null || m.File == null || m.Parts is not int count) return null;
+        if (m.Size <= Protocol.MaxData || m.Size > Protocol.MaxFileFor(group.Server) || count != Protocol.PartCount(m.Size)) return null;
+        if (Protocol.CleanFileName(m.File) != m.File || Protocol.CleanMime(m.Mime) != m.Mime) return null;
+
+        var urls = new string?[count];
+        foreach (var e in await relay.Poll(group.Server, group.Topic, "12h", cancellation))
+        {
+            if (e.AttachmentUrl == null) continue;
+            Message p;
+            try { p = Protocol.Decode(e.Message, group.EncKey, Protocol.MsgAad); } catch { continue; }
+            if (p.Type == "part" && p.Id == m.Id && p.From == m.From && p.Parts == count && p.Part is int i && i >= 0 && i < count) urls[i] ??= e.AttachmentUrl;
+        }
+        int missing = urls.Count(u => u == null);
+        if (missing > 0) throw new IOException($"파일 조각 {missing}개를 찾지 못했습니다({m.File}). 보낸 지 12시간이 지났을 수 있습니다.");
+
+        Directory.CreateDirectory(IncomingFolder);
+        string temp = Path.Combine(IncomingFolder, m.Id + ".part");
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            long total = 0;
+            await using (var output = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    Receiving?.Invoke($"파일 받는 중… {m.File} ({i + 1}/{count})");
+                    byte[] packet = await relay.Download(group.Server, urls[i]!, Protocol.PartSize + 64, cancellation);
+                    byte[] data = Crypto.Open(group.EncKey, packet, Protocol.PartAad(m.Id, i));
+                    long expected = i < count - 1 ? Protocol.PartSize : m.Size - (long)Protocol.PartSize * (count - 1);
+                    if (data.Length != expected) throw new CryptographicException("파일 조각의 크기가 올바르지 않습니다.");
+                    sha.AppendData(data);
+                    await output.WriteAsync(data, cancellation);
+                    total += data.Length;
+                }
+            }
+            if (total != m.Size || Crypto.B64(sha.GetHashAndReset()) != m.Sha) throw new CryptographicException("수신한 파일의 무결성 검사에 실패했습니다.");
+            AppPaths.WriteLog($"받음: 큰 파일 {m.Mime} {m.Size / 1048576.0:0.0} MB ({count}조각), 내려받기 {watch.ElapsedMilliseconds / 1000.0:0.0}초");
+            return new Clip(m.Id, m.From!, Crypto.CleanName(m.Name, "기기"), m.Time, m.Mime, Array.Empty<byte>(), m.File, temp);
+        }
+        catch
+        {
+            TryDelete(temp);
+            throw;
+        }
+    }
+
+    static void TryDelete(string path) { try { File.Delete(path); } catch { } }
+
+    /// <summary>
+    /// Sends a file larger than <see cref="Protocol.MaxData"/> straight from disk: each part is read, encrypted and
+    /// uploaded on its own, then a clip message names the parts. Older versions ignore both.
+    /// </summary>
+    public async Task SendFile(string path, string mime, string fileName, string id, IProgress<string>? progress = null, CancellationToken cancellation = default)
+    {
+        var g = State.Group;
+        var info = new FileInfo(path);
+        if (!info.Exists) throw new FileNotFoundException($"{fileName}: 파일을 찾지 못했습니다.");
+        if (info.Length <= Protocol.MaxData || info.Length > Protocol.MaxFileFor(g.Server)) throw new InvalidDataException($"{fileName}: 크기가 올바르지 않습니다.");
+        if (Protocol.CleanFileName(fileName) != fileName || Protocol.CleanMime(mime) != mime) throw new InvalidDataException("파일 이름이나 형식이 올바르지 않습니다.");
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellation, lifetime.Token);
+        int count = Protocol.PartCount(info.Length);
+        using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        long total = 0;
+        await using (var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            var buffer = new byte[Protocol.PartSize];
+            for (int i = 0; i < count; i++)
+            {
+                progress?.Report($"{i + 1}/{count}");
+                int n = await input.ReadAtLeastAsync(buffer, Math.Min(Protocol.PartSize, (int)Math.Min(int.MaxValue, info.Length - total)), throwOnEndOfStream: true, linked.Token);
+                byte[] chunk = n == buffer.Length ? buffer : buffer[..n];
+                sha.AppendData(chunk);
+                total += n;
+                var part = new Message { Type = "part", Id = id, From = State.DeviceId, Time = Crypto.Now, Part = i, Parts = count };
+                await relay.Publish(g.Server, g.Topic, Protocol.Encode(part, g.EncKey, Protocol.MsgAad), Crypto.Seal(g.EncKey, chunk, Protocol.PartAad(id, i)), linked.Token);
+            }
+        }
+        if (total != info.Length) throw new IOException($"{fileName}: 보내는 동안 파일이 바뀌었습니다.");
+        string hash = Crypto.B64(sha.GetHashAndReset());
+        bool ask = NeedsCheck();
+        var m = new Message
+        {
+            Type = "clip", Id = id, From = State.DeviceId, Name = State.Name, Time = Crypto.Now, Mime = mime, Size = info.Length, Sha = hash,
+            File = fileName, Parts = count, Ask = ask ? true : null,
+        };
+        await relay.Publish(g.Server, g.Topic, Protocol.Encode(m, g.EncKey, Protocol.MsgAad), null, linked.Token);
+        AppPaths.WriteLog($"보냄: 큰 파일 {mime} {info.Length / 1048576.0:0.0} MB ({count}조각), 올리기 {watch.ElapsedMilliseconds / 1000.0:0.0}초");
+        Remember(sentKeys, "f:" + hash);
+        if (ask) ExpectAnswers();
     }
 
     static void Remember(Dictionary<string, long> keys, string key)

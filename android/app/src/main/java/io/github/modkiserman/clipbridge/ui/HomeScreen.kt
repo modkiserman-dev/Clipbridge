@@ -8,7 +8,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -18,7 +17,10 @@ import io.github.modkiserman.clipbridge.ClipboardBridge
 import io.github.modkiserman.clipbridge.Page
 import io.github.modkiserman.clipbridge.core.HistoryKind
 import io.github.modkiserman.clipbridge.core.SyncStatus
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Refresh
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -33,9 +35,7 @@ fun HomeScreen(app: App, toast: (String) -> Unit, navigate: (Page) -> Unit) {
     val sendStatus by app.sendStatus.collectAsState()
     var showAdd by remember { mutableStateOf(false) }
     var showJoin by remember { mutableStateOf(false) }
-    val pickFiles = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isNotEmpty()) scope.launch { toast(app.shareFiles(uris)) }
-    }
+    var refreshing by remember { mutableStateOf(false) }
 
     ScreenColumn {
         SectionCard {
@@ -43,6 +43,16 @@ fun HomeScreen(app: App, toast: (String) -> Unit, navigate: (Page) -> Unit) {
                 Text("●", color = when (status.status) { SyncStatus.Online -> Online; SyncStatus.Connecting -> Warning; else -> Danger }, style = MaterialTheme.typography.titleLarge)
                 Spacer(Modifier.width(8.dp))
                 Text(when (status.status) { SyncStatus.Online -> "연결됨"; SyncStatus.Connecting -> "연결 중…"; else -> "오프라인" }, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.weight(1f))
+                IconButton(
+                    onClick = {
+                        // Briefly disabled so repeated taps do not hit the relay server's request limit.
+                        refreshing = true
+                        app.sync.reconnect()
+                        scope.launch { delay(5000); refreshing = false }
+                    },
+                    enabled = !refreshing,
+                ) { Icon(Icons.Filled.Refresh, contentDescription = "연결 새로고침") }
             }
             if (status.status == SyncStatus.Offline) Muted(status.text)
             Muted("연결된 기기 ${members.size}대")
@@ -55,12 +65,6 @@ fun HomeScreen(app: App, toast: (String) -> Unit, navigate: (Page) -> Unit) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = { showJoin = true }) { Text("코드 입력") }
                 OutlinedButton(onClick = { showAdd = true }) { Text("기기 추가") }
-            }
-        }
-
-        SectionCard("파일 보내기", info = "PDF 같은 파일을 연결된 모든 기기로 보냅니다. 한 개당 최대 14 MB입니다. 다른 앱에서 공유 → ‘ClipBridge로 보내기’를 골라도 됩니다. 받은 파일은 다운로드/ClipBridge 폴더에 저장되고, 알림을 누르면 열립니다.") {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { pickFiles.launch(arrayOf("*/*")) }) { Text("파일 선택") }
             }
         }
 
@@ -90,3 +94,4 @@ fun HomeScreen(app: App, toast: (String) -> Unit, navigate: (Page) -> Unit) {
     if (showAdd) AddDeviceDialog(app) { showAdd = false }
     if (showJoin) JoinDialog(app, toast) { showJoin = false }
 }
+

@@ -16,7 +16,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.modkiserman.clipbridge.App
-import io.github.modkiserman.clipbridge.core.Group
 import io.github.modkiserman.clipbridge.core.JoinRequest
 import io.github.modkiserman.clipbridge.core.PairCode
 import io.github.modkiserman.clipbridge.core.PairInvite
@@ -140,8 +139,6 @@ fun AddDeviceDialog(app: App, close: () -> Unit) {
 fun JoinDialog(app: App, toast: (String) -> Unit, close: () -> Unit) {
     val scope = rememberCoroutineScope()
     var code by remember { mutableStateOf("") }
-    var server by remember { mutableStateOf(Group.DEFAULT_SERVER) }
-    var advanced by remember { mutableStateOf(false) }
     var sas by remember { mutableStateOf<String?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
     var job by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
@@ -161,8 +158,6 @@ fun JoinDialog(app: App, toast: (String) -> Unit, close: () -> Unit) {
                         modifier = Modifier.fillMaxWidth(),
                     )
                     if (hasMembers) Muted("연결하면 이 기기는 상대 기기의 그룹으로 옮겨 가고, 지금 연결된 기기와는 끊어집니다.")
-                    TextButton(onClick = { advanced = !advanced }) { Text("고급: 중계 서버 주소") }
-                    if (advanced) OutlinedTextField(server, { server = it }, singleLine = true, label = { Text("서버") }, modifier = Modifier.fillMaxWidth())
                 } else {
                     Text("상대 기기에 아래 숫자가 똑같이 보이는지 확인한 뒤, 상대 기기에서 ‘허용’을 눌러 주세요.")
                     BigCode(sas!!)
@@ -176,7 +171,8 @@ fun JoinDialog(app: App, toast: (String) -> Unit, close: () -> Unit) {
                 message = "상대 기기를 찾는 중…"
                 job = scope.launch {
                     try {
-                        app.sync.join(server, code) { n -> scope.launch { sas = n } }
+                        // Always the relay server chosen in Settings → Advanced.
+                        app.sync.join(app.state.currentGroup.server, code) { n -> scope.launch { sas = n } }
                         toast("연결되었습니다.")
                         close()
                     } catch (e: kotlinx.coroutines.CancellationException) {

@@ -129,7 +129,12 @@ static class Theme
         }
     }
 
-    public const string IconRefresh = "\uE72C";
+    // Segoe MDL2 / Fluent icons: Folder, Document.
+    public const string IconFolder = "\uE8B7", IconFile = "\uE8A5";
+
+    /// <summary>Mixes two colors; amount 0 gives a, 1 gives b.</summary>
+    public static Color Blend(Color a, Color b, double amount) => Color.FromArgb(
+        (int)Math.Round(a.R + (b.R - a.R) * amount), (int)Math.Round(a.G + (b.G - a.G) * amount), (int)Math.Round(a.B + (b.B - a.B) * amount));
 
     /// <summary>The first non-transparent background color from this control up through its parents.</summary>
     public static Color SolidBackColor(Control? control)
@@ -503,6 +508,49 @@ class FlatButton : Button
         var b = new FlatButton(text) { ForeColor = Theme.Danger };
         return b;
     }
+
+    // Drawn by hand as a rounded box. The native flat button is square and draws a
+    // rectangular focus/default frame, which showed up around and behind rounded shapes.
+    bool hover, pressed;
+
+    protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { hover = pressed = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) { pressed = true; Invalidate(); } base.OnMouseDown(e); }
+    protected override void OnMouseUp(MouseEventArgs e) { pressed = false; Invalidate(); base.OnMouseUp(e); }
+    protected override void OnEnabledChanged(EventArgs e) { if (!Enabled) hover = pressed = false; Invalidate(); base.OnEnabledChanged(e); }
+
+    protected override void OnPaintBackground(PaintEventArgs e) { }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        var behind = Theme.SolidBackColor(Parent);
+        g.Clear(behind);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        var fill = BackColor;
+        if (Enabled && pressed && !FlatAppearance.MouseDownBackColor.IsEmpty) fill = FlatAppearance.MouseDownBackColor;
+        else if (Enabled && (hover || pressed) && !FlatAppearance.MouseOverBackColor.IsEmpty) fill = FlatAppearance.MouseOverBackColor;
+        if (!Enabled) fill = Theme.Blend(fill, behind, 0.5);
+        var r = new Rectangle(0, 0, Width - 1, Height - 1);
+        using (var path = Theme.Round(r, Theme.Scale(6)))
+        {
+            using var brush = new SolidBrush(fill);
+            g.FillPath(brush, path);
+            if (FlatAppearance.BorderSize > 0)
+            {
+                using var pen = new Pen(Enabled ? FlatAppearance.BorderColor : Theme.Blend(FlatAppearance.BorderColor, behind, 0.5));
+                g.DrawPath(pen, path);
+            }
+        }
+        if (Focused && ShowFocusCues)
+        {
+            using var ring = Theme.Round(Rectangle.Inflate(r, -2, -2), Theme.Scale(5));
+            using var pen = new Pen(Theme.Accent, 1.5f);
+            g.DrawPath(pen, ring);
+        }
+        var text = Enabled ? ForeColor : Theme.Blend(ForeColor, fill, 0.5);
+        TextRenderer.DrawText(g, Text, Font, ClientRectangle, text, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+    }
 }
 
 /// <summary>Sidebar entry: icon + label, highlighted when selected.</summary>
@@ -551,5 +599,84 @@ class NavButton : Control
         TextRenderer.DrawText(g, Icon, Theme.Icons, new Rectangle(22, 0, 28, Height), color, TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter);
         TextRenderer.DrawText(g, Text, selected ? Theme.Bold : Theme.Body, new Rectangle(56, 0, Width - 60, Height), color, TextFormatFlags.VerticalCenter | TextFormatFlags.Left);
         if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(g, r);
+    }
+}
+
+/// <summary>Borderless round refresh button, like a browser's: the Material "refresh" icon, with a round highlight on hover.</summary>
+class RefreshButton : Control
+{
+    /// <summary>
+    /// The "refresh" icon from Google's Material Icons (github.com/google/material-design-icons, Apache License 2.0),
+    /// in its 24 x 24 grid. The same icon the Android app shows.
+    /// </summary>
+    static GraphicsPath Icon()
+    {
+        var path = new GraphicsPath(FillMode.Winding);
+        path.AddBezier(17.65f, 6.35f, 16.2f, 4.9f, 14.21f, 4f, 12f, 4f);
+        path.AddBezier(12f, 4f, 7.58f, 4f, 4.01f, 7.58f, 4.01f, 12f);
+        path.AddBezier(4.01f, 12f, 4.01f, 16.42f, 7.58f, 20f, 12f, 20f);
+        path.AddBezier(12f, 20f, 15.73f, 20f, 18.84f, 17.45f, 19.73f, 14f);
+        path.AddLine(19.73f, 14f, 17.65f, 14f);
+        path.AddBezier(17.65f, 14f, 16.83f, 16.33f, 14.61f, 18f, 12f, 18f);
+        path.AddBezier(12f, 18f, 8.69f, 18f, 6f, 15.31f, 6f, 12f);
+        path.AddBezier(6f, 12f, 6f, 8.69f, 8.69f, 6f, 12f, 6f);
+        path.AddBezier(12f, 6f, 13.66f, 6f, 15.14f, 6.69f, 16.22f, 7.78f);
+        path.AddLine(16.22f, 7.78f, 13f, 11f);
+        path.AddLine(13f, 11f, 20f, 11f);
+        path.AddLine(20f, 11f, 20f, 4f);
+        path.AddLine(20f, 4f, 17.65f, 6.35f);
+        path.CloseFigure();
+        return path;
+    }
+
+    bool hover, pressed;
+
+    public RefreshButton()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        Size = new Size(Theme.Scale(36), Theme.Scale(36));
+        Cursor = Cursors.Hand;
+        TabStop = true;
+        AccessibleRole = AccessibleRole.PushButton;
+        AccessibleName = "연결 새로고침";
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { hover = pressed = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) { pressed = true; Invalidate(); } base.OnMouseDown(e); }
+    protected override void OnMouseUp(MouseEventArgs e) { pressed = false; Invalidate(); base.OnMouseUp(e); }
+    protected override void OnEnabledChanged(EventArgs e) { if (!Enabled) hover = pressed = false; Cursor = Enabled ? Cursors.Hand : Cursors.Default; Invalidate(); base.OnEnabledChanged(e); }
+    protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+    protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+    protected override void OnKeyDown(KeyEventArgs e) { if (Enabled && e.KeyCode is Keys.Enter or Keys.Space) OnClick(EventArgs.Empty); base.OnKeyDown(e); }
+    protected override void OnClick(EventArgs e) { if (Enabled) base.OnClick(e); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        var behind = Theme.SolidBackColor(Parent);
+        g.Clear(behind);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        var circle = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+        if (Enabled && (hover || pressed))
+        {
+            using var fill = new SolidBrush(pressed ? Theme.Blend(Theme.Hover, Theme.Text, 0.12) : Theme.Hover);
+            g.FillEllipse(fill, circle);
+        }
+        if (Focused && ShowFocusCues)
+        {
+            using var ring = new Pen(Theme.Accent, 1.5f);
+            g.DrawEllipse(ring, RectangleF.Inflate(circle, -1, -1));
+        }
+
+        var color = Enabled ? Theme.Text : Theme.Blend(Theme.Text, behind, 0.6);
+        float size = Theme.Scale(22);
+        using var icon = Icon();
+        using var place = new Matrix();
+        place.Translate((Width - size) / 2f, (Height - size) / 2f);
+        place.Scale(size / 24f, size / 24f);
+        icon.Transform(place);
+        using var brush = new SolidBrush(color);
+        g.FillPath(brush, icon);
     }
 }

@@ -14,7 +14,7 @@ class HomePage : Page
     readonly Label latestText;
     readonly Label latestMeta;
     readonly FlatButton copyLatest = new("다시 복사") { Visible = false };
-    readonly FlatButton reconnect = new(Theme.IconRefresh) { Font = Theme.Icons, Padding = new Padding(8, 5, 8, 5), Margin = Padding.Empty };
+    readonly RefreshButton reconnect = new() { Margin = Padding.Empty };
     readonly ToolTip tips = new();
     HistoryItem? latest;
 
@@ -25,7 +25,7 @@ class HomePage : Page
         // Status on the left, refresh button in the top-right corner of the card.
         var title = Row(dot, status);
         title.Margin = Padding.Empty;
-        var header = new Panel { BackColor = Theme.Surface, Margin = Padding.Empty, Height = Math.Max(title.PreferredSize.Height, reconnect.PreferredSize.Height) };
+        var header = new Panel { BackColor = Theme.Surface, Margin = Padding.Empty, Height = Math.Max(title.PreferredSize.Height, reconnect.Height) };
         title.Location = new Point(0, (header.Height - title.PreferredSize.Height) / 2);
         header.Controls.Add(title);
         header.Controls.Add(reconnect);
@@ -60,15 +60,6 @@ class HomePage : Page
         app.Click += (_, _) => MainForm.OpenUrl(Updater.ReleasesPage);
         startBody.Controls.Add(Row(add, join, app));
         Column.Controls.Add(startCard);
-
-        var (filesCard, filesBody) = NewCard("파일 보내기");
-        filesBody.Controls.Add(Caption("PDF 같은 파일을 연결된 모든 기기로 보냅니다(한 개당 최대 14 MB). 창에 끌어다 놓거나, 탐색기에서 파일을 오른쪽 클릭해 ‘보내기 → ClipBridge’를 골라도 됩니다. 받은 파일은 다운로드\\ClipBridge 폴더에 저장됩니다.", Theme.Body, Theme.Muted));
-        var pick = new FlatButton("파일 선택", primary: true);
-        pick.Click += (_, _) => shell.ChooseFilesToSend();
-        var folder = new FlatButton("받은 파일 폴더 열기");
-        folder.Click += (_, _) => FileTransfer.OpenFolder();
-        filesBody.Controls.Add(Row(pick, folder));
-        Column.Controls.Add(filesCard);
 
         var (latestCard, latestBody) = NewCard("최근 항목");
         latestMeta = Caption("", Theme.Small, Theme.Muted);

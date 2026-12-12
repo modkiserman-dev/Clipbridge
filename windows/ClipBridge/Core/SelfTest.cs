@@ -114,6 +114,30 @@ static class SelfTest
             Check(await Rejects(() => syncA.Send("application/pdf", pdf, fileName: "a/../b.pdf")), "Unsafe file names are refused");
             Check(await Rejects(() => syncA.Send("application/pdf", new byte[Protocol.MaxData + 1], fileName: "큰 파일.pdf")), "Files over the size limit are refused");
 
+            // Large files: on a private relay server they travel in parts, straight from and to disk.
+            using (var e = new DeviceState(Path.Combine(dir, "e.dat")))
+            using (var f = new DeviceState(Path.Combine(dir, "f.dat")))
+            {
+                e.SetGroup(Group.Create("https://relay.example"), keepMembers: false);
+                f.SetGroup(e.Group, keepMembers: false);
+                await using var syncE = new Sync(relay, e);
+                await using var syncF = new Sync(relay, f, "android");
+                var gotF = new List<Clip>();
+                syncF.Received += (clip, live) => { lock (gotF) gotF.Add(clip); return Task.CompletedTask; };
+                syncE.Start(); syncF.Start();
+                byte[] big = System.Security.Cryptography.RandomNumberGenerator.GetBytes(Protocol.PartSize * 2 + 12345);
+                string bigPath = Path.Combine(dir, "큰 영상.mp4");
+                File.WriteAllBytes(bigPath, big);
+                await syncE.SendFile(bigPath, "video/mp4", "큰 영상.mp4", Guid.NewGuid().ToString());
+                await Until(() => { lock (gotF) return gotF.Any(x => x.DataPath != null); }, "Large file arrives in parts");
+                Clip bigClip;
+                lock (gotF) bigClip = gotF.First(x => x.DataPath != null);
+                Check(bigClip.FileName == "큰 영상.mp4" && File.ReadAllBytes(bigClip.DataPath!).SequenceEqual(big), "Large file is put together byte-for-byte");
+                string savedBig = FileTransfer.Save(bigClip, downloads);
+                Check(File.ReadAllBytes(savedBig).SequenceEqual(big) && !File.Exists(bigClip.DataPath!), "Received large file is moved into the downloads folder");
+                Check(await Rejects(() => syncA.SendFile(bigPath, "video/mp4", "큰 영상.mp4", Guid.NewGuid().ToString())), "Large files are refused on the public ntfy.sh server");
+            }
+
             // A clip that another device copies and sends back is not delivered again.
             await syncA.Send("text/plain", Encoding.UTF8.GetBytes("되돌아오는 글\r\n"));
             await Until(() => gotB.Any(x => x.Clip.AsText() == "되돌아오는 글\r\n"), "Echo test text arrives");

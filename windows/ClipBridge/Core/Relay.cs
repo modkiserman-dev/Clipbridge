@@ -108,7 +108,7 @@ public sealed class NtfyRelay : IRelay
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         timeout.CancelAfter(TimeSpan.FromMinutes(5));
         using var response = await Http.GetAsync(u, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
-        if ((int)response.StatusCode == 404) throw new FileNotFoundException("첨부 파일이 만료되었습니다(3시간 보관).");
+        if ((int)response.StatusCode == 404) throw new FileNotFoundException("첨부 파일이 만료되었습니다. 보낸 지 오래되어 서버에서 지워졌습니다.");
         response.EnsureSuccessStatusCode();
         await using var input = await response.Content.ReadAsStreamAsync(timeout.Token);
         using var output = new MemoryStream();

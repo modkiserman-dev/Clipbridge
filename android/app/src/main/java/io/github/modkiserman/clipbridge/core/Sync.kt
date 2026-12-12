@@ -1,6 +1,7 @@
 package io.github.modkiserman.clipbridge.core
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -15,7 +16,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.io.IOException
+import java.security.MessageDigest
 import java.util.UUID
 
 enum class SyncStatus { Connecting, Online, Offline }
@@ -29,6 +32,8 @@ class Sync(private val relay: Relay, val state: DeviceState, private val platfor
     private val startedAt = Crypto.now()
     private var loop: Job? = null
     private var round: Job? = null
+    /** Set while waiting to retry after a failed connection; completing it retries at once. */
+    @Volatile private var retryWait: CompletableDeferred<Unit>? = null
     @Volatile private var needHello = true
     @Volatile private var lastAnswer = 0L
     @Volatile private var lastAsk = 0L
@@ -39,6 +44,10 @@ class Sync(private val relay: Relay, val state: DeviceState, private val platfor
 
     /** A clip from another device; live = recent enough to put on the clipboard. */
     var onReceived: (suspend (Clip, Boolean) -> Unit)? = null
+    /** Progress of a large file being received, for the status line. */
+    var onReceiving: ((String) -> Unit)? = null
+    /** Where large files are put together while they arrive. The app points this at its cache folder. */
+    var incomingDir: File = File(System.getProperty("java.io.tmpdir"), "clipbridge-incoming")
 
     private fun set(status: SyncStatus, text: String) {
         if (_status.value.status != status || _status.value.text != text) {
@@ -51,6 +60,8 @@ class Sync(private val relay: Relay, val state: DeviceState, private val platfor
 
     fun start() {
         if (loop?.isActive == true) return
+        // Leftovers of large files whose download was cut off when the app last stopped.
+        try { incomingDir.listFiles { f -> f.name.endsWith(".part") }?.forEach { it.delete() } } catch (_: Exception) { }
         loop = scope.launch { run() }
     }
 
@@ -112,7 +123,9 @@ class Sync(private val relay: Relay, val state: DeviceState, private val platfor
                 failures++
                 val wait = listOf(2, 5, 15, 30, 60)[minOf(failures - 1, 4)]
                 set(SyncStatus.Offline, "오프라인 · ${wait}초 후 다시 연결 (${e.message ?: "인터넷 연결 확인"})")
-                delay(wait * 1000L)
+                val waiting = CompletableDeferred<Unit>()
+                retryWait = waiting
+                try { withTimeoutOrNull(wait * 1000L) { waiting.await() } } finally { retryWait = null }
             } finally {
                 round?.cancel() // Never leave a subscription running behind the loop.
                 round = null
@@ -133,6 +146,13 @@ class Sync(private val relay: Relay, val state: DeviceState, private val platfor
     /** True when devices should be asked to answer: some were not heard from lately or looked offline. */
     private fun needsCheck() = Crypto.now() - lastAsk > answerTimeoutMs &&
         state.memberList.any { it.second.away || Crypto.now() - it.second.lastSeen > FRESH_MS }
+
+    /** Connects again now: skips the wait after a failure, or reopens the connection and asks the other devices to answer. */
+    fun reconnect() {
+        val waiting = retryWait
+        if (waiting != null) { waiting.complete(Unit); return }
+        resubscribe()
+    }
 
     private fun resubscribe() {
         needHello = true
@@ -168,10 +188,11 @@ class Sync(private val relay: Relay, val state: DeviceState, private val platfor
                     // The sender asks when it has not heard from some devices lately: answer so it shows this one as online.
                     if (m.ask == true && m.time > Crypto.now() - 600_000) sendHello()
                     val clip = readClip(group, m, ev) ?: return
-                    val key = Protocol.echoKey(clip.mime, clip.data, clip.fileName)
+                    val key = if (clip.dataFile != null) "f:" + m.sha else Protocol.echoKey(clip.mime, clip.data, clip.fileName)
                     if (remembered(sentKeys, key)) {
                         // Another device copied what this one sent and sent it back: nothing new here.
                         log("되돌아온 항목은 무시했습니다 (${clip.fromName}).")
+                        clip.dataFile?.delete()
                         return
                     }
                     remember(receivedKeys, key)
@@ -188,7 +209,100 @@ class Sync(private val relay: Relay, val state: DeviceState, private val platfor
         }
     }
 
+    /**
+     * A large file: its parts were published as "part" messages just before this clip. They are found by reading the
+     * topic's recent messages, downloaded one at a time, decrypted and written to a temporary file, never held whole in memory.
+     */
+    private suspend fun readParts(group: Group, m: Message): Clip? = withContext(Dispatchers.IO) {
+        val id = m.id ?: return@withContext null
+        try { UUID.fromString(id) } catch (_: Exception) { return@withContext null }
+        val mime = m.mime ?: return@withContext null
+        val name = m.file ?: return@withContext null
+        val count = m.parts ?: return@withContext null
+        if (m.sha == null || m.size <= Protocol.MAX_DATA || m.size > Protocol.maxFileFor(group.server) || count != Protocol.partCount(m.size)) return@withContext null
+        if (Protocol.cleanFileName(name) != name || Protocol.cleanMime(mime) != mime) return@withContext null
+
+        val urls = arrayOfNulls<String>(count)
+        for (e in relay.poll(group.server, group.topic, "12h")) {
+            val url = e.attachmentUrl ?: continue
+            val p = try { Protocol.decode(e.message, group.encKey, Protocol.MSG_AAD) } catch (_: Exception) { continue }
+            val i = p.part ?: continue
+            if (p.type == "part" && p.id == id && p.from == m.from && p.parts == count && i in 0 until count && urls[i] == null) urls[i] = url
+        }
+        val missing = urls.count { it == null }
+        if (missing > 0) throw IOException("파일 조각 ${missing}개를 찾지 못했습니다($name). 보낸 지 12시간이 지났을 수 있습니다.")
+
+        incomingDir.mkdirs()
+        val temp = File(incomingDir, "$id.part")
+        val started = System.currentTimeMillis()
+        try {
+            val digest = MessageDigest.getInstance("SHA-256")
+            var total = 0L
+            temp.outputStream().use { out ->
+                for (i in 0 until count) {
+                    onReceiving?.invoke("파일 받는 중… $name (${i + 1}/$count)")
+                    val packet = relay.download(group.server, urls[i]!!, Protocol.PART_SIZE + 64L)
+                    val data = Crypto.open(group.encKey, packet, Protocol.partAad(id, i))
+                    val expected = if (i < count - 1) Protocol.PART_SIZE.toLong() else m.size - Protocol.PART_SIZE.toLong() * (count - 1)
+                    if (data.size.toLong() != expected) throw SecurityException("파일 조각의 크기가 올바르지 않습니다.")
+                    digest.update(data)
+                    out.write(data)
+                    total += data.size
+                }
+            }
+            if (total != m.size || Crypto.b64(digest.digest()) != m.sha) throw SecurityException("수신한 파일의 무결성 검사에 실패했습니다.")
+            log("받음: 큰 파일 $mime ${"%.1f".format(m.size / 1048576.0)} MB (${count}조각), 내려받기 ${"%.1f".format((System.currentTimeMillis() - started) / 1000.0)}초")
+            Clip(id, m.from!!, Crypto.cleanName(m.name, "기기"), m.time, mime, ByteArray(0), name, temp)
+        } catch (e: Exception) {
+            temp.delete()
+            throw e
+        }
+    }
+
+    /**
+     * Sends a file larger than [Protocol.MAX_DATA] straight from disk: each part is read, encrypted and uploaded on its own,
+     * then a clip message names the parts. Older versions ignore both.
+     */
+    suspend fun sendFile(file: File, mime: String, fileName: String, id: String = UUID.randomUUID().toString(), progress: (String) -> Unit = {}) = withContext(Dispatchers.IO) {
+        val g = state.currentGroup
+        val length = file.length()
+        if (!file.isFile || length <= Protocol.MAX_DATA || length > Protocol.maxFileFor(g.server)) throw IOException("$fileName: 크기가 올바르지 않습니다.")
+        require(Protocol.cleanFileName(fileName) == fileName && Protocol.cleanMime(mime) == mime) { "파일 이름이나 형식이 올바르지 않습니다." }
+        val count = Protocol.partCount(length)
+        val digest = MessageDigest.getInstance("SHA-256")
+        val started = System.currentTimeMillis()
+        var total = 0L
+        file.inputStream().use { input ->
+            val buffer = ByteArray(Protocol.PART_SIZE)
+            for (i in 0 until count) {
+                progress("${i + 1}/$count")
+                val want = minOf(Protocol.PART_SIZE.toLong(), length - total).toInt()
+                var n = 0
+                while (n < want) {
+                    val r = input.read(buffer, n, want - n)
+                    if (r < 0) throw IOException("$fileName: 보내는 동안 파일이 바뀌었습니다.")
+                    n += r
+                }
+                val chunk = if (n == buffer.size) buffer else buffer.copyOf(n)
+                digest.update(chunk)
+                total += n
+                val part = Message("part", id = id, from = state.deviceId, time = Crypto.now(), part = i, parts = count)
+                relay.publish(g.server, g.topic, Protocol.encode(part, g.encKey, Protocol.MSG_AAD), Crypto.seal(g.encKey, chunk, Protocol.partAad(id, i)))
+            }
+        }
+        val hash = Crypto.b64(digest.digest())
+        val ask = needsCheck()
+        val m = Message("clip", ask = if (ask) true else null, id = id, from = state.deviceId, name = state.displayName, time = Crypto.now(), mime = mime,
+            size = length, sha = hash, file = fileName, parts = count)
+        relay.publish(g.server, g.topic, Protocol.encode(m, g.encKey, Protocol.MSG_AAD), null)
+        log("보냄: 큰 파일 $mime ${"%.1f".format(length / 1048576.0)} MB (${count}조각), 올리기 ${"%.1f".format((System.currentTimeMillis() - started) / 1000.0)}초")
+        remember(sentKeys, "f:$hash")
+        if (ask) expectAnswers()
+        Unit
+    }
+
     private suspend fun readClip(group: Group, m: Message, ev: RelayEvent): Clip? {
+        if (m.parts != null) return readParts(group, m)
         val id = m.id ?: return null
         try { UUID.fromString(id) } catch (_: Exception) { return null }
         val mime = m.mime ?: return null

@@ -46,6 +46,8 @@ class App : Application() {
     val themeMode = MutableStateFlow("system")
     /** Short text about automatic sending, shown on the home screen. */
     val sendStatus = MutableStateFlow("이 기기에서 보낸 항목은 연결된 모든 기기로 바로 갑니다.")
+    /** Bumped when a file is saved to Download/ClipBridge, so the received files list reloads. */
+    val receivedFiles = MutableStateFlow(0)
     private val outbox = Channel<Clip>(Channel.UNLIMITED)
     @Volatile private var queued = 0
     private val logFile by lazy { File(filesDir, "log.txt") }
@@ -74,6 +76,9 @@ class App : Application() {
         state.addListener { _revision.value++ }
         history.addListener { _revision.value++; _latest.value = history.latest() }
         sync.onReceived = { clip, live -> onReceived(clip, live) }
+        sync.incomingDir = File(cacheDir, "incoming")
+        sync.onReceiving = { sendStatus.value = it }
+        Files.cleanOutgoing(this)
         createChannels()
 
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
@@ -143,6 +148,16 @@ class App : Application() {
         return if (share(content.first, content.second)) "연결된 기기로 보내는 중입니다." else sendStatus.value
     }
 
+    /** Queues a picked file; a large one is sent in parts from its temporary copy, which is deleted afterwards. */
+    fun share(picked: Files.Picked): Boolean {
+        val file = picked.file ?: return share(picked.mime, picked.data, fileName = picked.name)
+        if (state.memberList.isEmpty()) { file.delete(); sendStatus.value = "연결된 기기가 없습니다."; return false }
+        val clip = Clip(UUID.randomUUID().toString(), state.deviceId, state.displayName, Crypto.now(), picked.mime, ByteArray(0), picked.name ?: "파일", file)
+        synchronized(this) { queued++ }
+        outbox.trySend(clip)
+        return true
+    }
+
     /** Reads picked or shared files and queues them for every connected device. Returns a message for the user. */
     suspend fun shareFiles(uris: List<android.net.Uri>): String = kotlinx.coroutines.withContext(Dispatchers.IO) {
         if (state.memberList.isEmpty()) return@withContext "연결된 기기가 없습니다."
@@ -150,8 +165,8 @@ class App : Application() {
         var count = 0
         for (uri in uris) {
             try {
-                val (mime, data, name) = Files.read(this@App, uri)
-                if (share(mime, data, fileName = name)) count++ else problems += sendStatus.value
+                val picked = Files.read(this@App, uri, Protocol.maxFileFor(state.currentGroup.server))
+                if (share(picked)) count++ else problems += sendStatus.value
             } catch (e: Exception) { problems += e.message ?: "파일을 읽지 못했습니다." }
         }
         when {
@@ -168,11 +183,18 @@ class App : Application() {
             sendStatus.value = "$kind 보내는 중…" + if (waiting > 0) " (대기 ${waiting}개)" else ""
             var error: Exception? = null
             for (attempt in 0 until 3) {
-                try { sync.send(clip.mime, clip.data, clip.id, clip.fileName); error = null; break } catch (e: Exception) {
+                try {
+                    val file = clip.dataFile
+                    if (file != null) sync.sendFile(file, clip.mime, clip.fileName!!, clip.id) { part ->
+                        sendStatus.value = "큰 파일 보내는 중… ${clip.fileName} ($part)" + if (waiting > 0) " (대기 ${waiting}개)" else ""
+                    } else sync.send(clip.mime, clip.data, clip.id, clip.fileName)
+                    error = null; break
+                } catch (e: Exception) {
                     error = e; log("보내기 실패: ${e.message}"); delay(2000L + attempt * 3000L)
                 }
             }
             synchronized(this) { queued-- }
+            clip.dataFile?.delete()
             val time = SimpleDateFormat("HH:mm:ss", Locale.KOREA).format(Date())
             sendStatus.value = if (error == null) "$time ${kind}을(를) 보냈습니다." else "보내지 못했습니다: ${error.message}"
         }
@@ -188,6 +210,7 @@ class App : Application() {
             // Files are saved to Download/ClipBridge, never put on the clipboard; ones sent while this device was off are saved too.
             val saved = try { kotlinx.coroutines.withContext(Dispatchers.IO) { Files.save(this@App, clip) } } catch (e: Exception) { log("파일 저장 실패: ${e.message}"); return }
             log("파일 저장: ${saved.name}")
+            receivedFiles.value++
             val time = SimpleDateFormat("HH:mm:ss", Locale.KOREA).format(Date())
             sendStatus.value = "$time 파일을 받았습니다: ${saved.name}"
             if (settings.notifications) Notifications.fileReceived(this, clip.fromName, saved)
@@ -205,15 +228,19 @@ class App : Application() {
             description = "다른 기기에서 보낸 항목을 받기 위해 연결을 유지합니다."
             setShowBadge(false)
         })
+        // A channel's badge setting cannot be changed once created, so the old one (which put a count
+        // on the app icon for every received item) is replaced by a new channel without badges.
+        nm.deleteNotificationChannel("received")
         nm.createNotificationChannel(NotificationChannel(CHANNEL_RECEIVED, "받은 항목", NotificationManager.IMPORTANCE_DEFAULT).apply {
             description = "다른 기기에서 텍스트나 이미지가 도착하면 알려 줍니다."
+            setShowBadge(false)
         })
     }
 
     companion object {
         const val TAG = "ClipBridge"
         const val CHANNEL_SERVICE = "service"
-        const val CHANNEL_RECEIVED = "received"
+        const val CHANNEL_RECEIVED = "received_quiet"
         lateinit var instance: App private set
         fun of(context: Context) = context.applicationContext as App
     }

@@ -57,6 +57,10 @@ data class Message(
     val ask: Boolean? = null,
     /** On a clip: the file name when the clip is a file (PDF and so on) rather than clipboard content. */
     val file: String? = null,
+    /** On a large file's clip and on each of its "part" messages: how many parts the file was split into. */
+    val parts: Int? = null,
+    /** On a "part" message: which part (0-based) its attachment holds. */
+    val part: Int? = null,
 ) {
     fun toJson(): JSONObject {
         val o = JSONObject().put("type", type)
@@ -78,6 +82,8 @@ data class Message(
         box?.let { o.put("box", it) }
         ask?.let { o.put("ask", it) }
         file?.let { o.put("file", it) }
+        parts?.let { o.put("parts", it) }
+        part?.let { o.put("part", it) }
         return o
     }
 
@@ -95,6 +101,8 @@ data class Message(
             nonce = o.str("nonce"), box = o.str("box"),
             ask = if (o.has("ask") && !o.isNull("ask")) o.getBoolean("ask") else null,
             file = o.str("file"),
+            parts = if (o.has("parts") && !o.isNull("parts")) o.getInt("parts") else null,
+            part = if (o.has("part") && !o.isNull("part")) o.getInt("part") else null,
         )
     }
 }
@@ -106,6 +114,13 @@ object Protocol {
     const val MSG_AAD = "ClipBridge/v1/msg"
     const val PAIR_AAD = "ClipBridge/v1/pair"
     fun blobAad(id: String) = "ClipBridge/v1/blob:$id"
+    /** Files larger than [MAX_DATA] travel in parts of this size, each a separate encrypted attachment. */
+    const val PART_SIZE = 8 * 1024 * 1024
+    /** Largest file on a private relay server. On the public ntfy.sh, files stay within [MAX_DATA]. */
+    const val MAX_FILE = 500L * 1024 * 1024
+    fun maxFileFor(server: String): Long = if (server.trimEnd('/').equals(Group.DEFAULT_SERVER, ignoreCase = true)) MAX_DATA.toLong() else MAX_FILE
+    fun partCount(size: Long): Int = ((size + PART_SIZE - 1) / PART_SIZE).toInt()
+    fun partAad(id: String, part: Int) = "ClipBridge/v1/part:$id:$part"
 
     fun encode(m: Message, key: ByteArray, aad: String): String = Crypto.b64(Crypto.seal(key, m.toJson().toString().toByteArray(), aad))
 
@@ -199,7 +214,11 @@ object Protocol {
 data class Member(val name: String, val platform: String, val pub: String?, val lastSeen: Long, val away: Boolean = false)
 
 /** Clip content after decryption. */
-class Clip(val id: String, val from: String, val fromName: String, val time: Long, val mime: String, val data: ByteArray, val fileName: String? = null) {
+/**
+ * Clipboard content or a file. A large file is not held in memory: [dataFile] is the file on disk
+ * (the copy to send, or the received file in a temporary folder) and [data] is empty.
+ */
+class Clip(val id: String, val from: String, val fromName: String, val time: Long, val mime: String, val data: ByteArray, val fileName: String? = null, val dataFile: java.io.File? = null) {
     val isFile get() = fileName != null
     val isImage get() = !isFile && Protocol.isImage(mime)
     fun text() = String(data, Charsets.UTF_8)
