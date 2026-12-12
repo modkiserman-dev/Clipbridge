@@ -14,13 +14,34 @@ class HomePage : Page
     readonly Label latestText;
     readonly Label latestMeta;
     readonly FlatButton copyLatest = new("다시 복사") { Visible = false };
+    readonly FlatButton reconnect = new(Theme.IconRefresh) { Font = Theme.Icons, Padding = new Padding(8, 5, 8, 5), Margin = Padding.Empty };
+    readonly ToolTip tips = new();
     HistoryItem? latest;
 
     public HomePage(MainForm shell) : base("홈")
     {
         this.shell = shell;
         var (statusCard, statusBody) = NewCard();
-        statusBody.Controls.Add(Row(dot, status));
+        // Status on the left, refresh button in the top-right corner of the card.
+        var title = Row(dot, status);
+        title.Margin = Padding.Empty;
+        var header = new Panel { BackColor = Theme.Surface, Margin = Padding.Empty, Height = Math.Max(title.PreferredSize.Height, reconnect.PreferredSize.Height) };
+        title.Location = new Point(0, (header.Height - title.PreferredSize.Height) / 2);
+        header.Controls.Add(title);
+        header.Controls.Add(reconnect);
+        header.Resize += (_, _) => reconnect.Location = new Point(header.ClientSize.Width - reconnect.Width, (header.Height - reconnect.Height) / 2);
+        statusBody.SizeChanged += (_, _) => header.Width = statusBody.ClientSize.Width;
+        statusBody.Controls.Add(header);
+        tips.SetToolTip(reconnect, "연결 새로고침");
+        reconnect.Click += async (_, _) =>
+        {
+            // Briefly disabled so repeated clicks do not hit the relay server's request limit.
+            reconnect.Enabled = false;
+            shell.Sync.Reconnect();
+            RefreshStatus();
+            await Task.Delay(5000);
+            if (!IsDisposed) reconnect.Enabled = true;
+        };
         summary = Caption("", Theme.Body, Theme.Muted);
         statusBody.Controls.Add(summary);
         statusBody.Controls.Add(deviceTiles);
@@ -68,7 +89,7 @@ class HomePage : Page
         sendStatus.Text = shell.SendStatus;
         refresh.Tick += (_, _) => RefreshStatus(); // Online/offline changes with time as well.
         refresh.Start();
-        Disposed += (_, _) => refresh.Dispose();
+        Disposed += (_, _) => { refresh.Dispose(); tips.Dispose(); };
         RefreshStatus();
         ShowLatest();
     }

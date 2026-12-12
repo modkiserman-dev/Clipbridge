@@ -16,6 +16,8 @@ public sealed class Sync : IAsyncDisposable
     readonly long startedAt = Crypto.Now;
     readonly string platform;
     CancellationTokenSource? round;
+    /// <summary>Set while waiting to retry after a failed connection; cancelling it retries at once.</summary>
+    CancellationTokenSource? retryWait;
     Task? loop;
     volatile bool needHello = true;
     long lastAnswer, lastAsk;
@@ -93,7 +95,11 @@ public sealed class Sync : IAsyncDisposable
                 failures++;
                 int wait = new[] { 2, 5, 15, 30, 60 }[Math.Min(failures - 1, 4)];
                 Set(SyncState.Offline, $"오프라인 · {wait}초 후 다시 연결 ({Short(e)})");
-                try { await Task.Delay(TimeSpan.FromSeconds(wait), lifetime.Token); } catch { return; }
+                using var waiting = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+                retryWait = waiting;
+                try { await Task.Delay(TimeSpan.FromSeconds(wait), waiting.Token); }
+                catch { if (lifetime.IsCancellationRequested) return; }
+                finally { retryWait = null; }
             }
             finally { round = null; try { current.Cancel(); } catch { } current.Dispose(); }
         }
@@ -133,6 +139,14 @@ public sealed class Sync : IAsyncDisposable
     public bool IsOnline(Member member) => Status == SyncState.Online && !member.Away && Crypto.Now - member.LastSeen < (long)FreshWindow.TotalMilliseconds;
 
     static string Short(Exception e) => e is HttpRequestException ? "인터넷 연결 확인" : e.Message;
+
+    /// <summary>Connects again now: skips the wait after a failure, or reopens the connection and asks the other devices to answer.</summary>
+    public void Reconnect()
+    {
+        var waiting = retryWait;
+        if (waiting != null) { try { waiting.Cancel(); } catch (ObjectDisposedException) { } return; }
+        Resubscribe();
+    }
 
     /// <summary>Restarts the subscription, for example after the group changed.</summary>
     void Resubscribe() { needHello = true; try { round?.Cancel(); } catch (ObjectDisposedException) { } }

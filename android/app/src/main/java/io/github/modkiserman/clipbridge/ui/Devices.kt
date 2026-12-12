@@ -9,7 +9,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -17,7 +16,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.modkiserman.clipbridge.App
-import io.github.modkiserman.clipbridge.Updater
 import io.github.modkiserman.clipbridge.core.Group
 import io.github.modkiserman.clipbridge.core.JoinRequest
 import io.github.modkiserman.clipbridge.core.PairCode
@@ -35,7 +33,6 @@ fun DevicesSection(app: App, toast: (String) -> Unit) {
     var showJoin by remember { mutableStateOf(false) }
     var rename by remember { mutableStateOf<String?>(null) }
     var removeTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
-    val uri = LocalUriHandler.current
 
     SectionCard("기기", info = "같은 그룹의 기기끼리 클립보드를 주고받습니다. PC 없이 폰과 태블릿끼리도 연결할 수 있습니다. 새 기기를 연결하려면 한쪽에서 ‘기기 추가’로 4자리 코드를 만들고, 다른 쪽에서 ‘코드 입력’에 넣으세요.") {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -59,7 +56,6 @@ fun DevicesSection(app: App, toast: (String) -> Unit) {
                 colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
             )
         }
-        TextButton(onClick = { uri.openUri(Updater.RELEASES_PAGE) }) { Text("PC용 프로그램 받기 (GitHub)") }
     }
 
     if (showAdd) AddDeviceDialog(app) { showAdd = false }
