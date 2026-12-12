@@ -138,6 +138,9 @@ fun Shell(app: App, page: MutableState<Page>) {
                 )
             },
             snackbarHost = { SnackbarHost(snackbar) },
+            // The app draws edge to edge, so the keyboard would cover the lower half of a page. Taking the keyboard
+            // into the content insets makes the page end above it, and the scroll brings the typed-in field into view.
+            contentWindowInsets = ScaffoldDefaults.contentWindowInsets.union(WindowInsets.ime),
         ) { padding ->
             Box(Modifier.padding(padding).fillMaxSize()) {
                 when (page.value) {
