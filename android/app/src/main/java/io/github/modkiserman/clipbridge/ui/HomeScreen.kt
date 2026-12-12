@@ -30,6 +30,7 @@ fun HomeScreen(app: App, toast: (String) -> Unit, navigate: (Page) -> Unit) {
     val revision by app.revision.collectAsState()
     val status by app.sync.status.collectAsState()
     val latest by app.latest.collectAsState()
+    val secret by app.hidePreview.collectAsState()
     val members = remember(revision) { app.state.memberList }
     val uri = LocalUriHandler.current
     val sendStatus by app.sendStatus.collectAsState()
@@ -73,7 +74,9 @@ fun HomeScreen(app: App, toast: (String) -> Unit, navigate: (Page) -> Unit) {
             if (item == null) Muted("아직 주고받은 항목이 없습니다.")
             else {
                 Muted("${item.origin} · ${ago(item.time)}")
-                if (item.kind == HistoryKind.Image) {
+                // Secret mode: say what kind of item it is, but not what it holds.
+                if (secret) Muted((if (item.kind == HistoryKind.Image) "이미지" else "텍스트") + " · 시크릿 모드라서 내용을 숨겼습니다.")
+                else if (item.kind == HistoryKind.Image) {
                     var bitmap by remember(item.id) { mutableStateOf<Bitmap?>(null) }
                     LaunchedEffect(item.id) { bitmap = withContext(Dispatchers.IO) { ClipboardBridge.thumbnail(app.history.file(item), 1080) } }
                     bitmap?.let { Image(it.asImageBitmap(), contentDescription = "받은 이미지", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp)) }

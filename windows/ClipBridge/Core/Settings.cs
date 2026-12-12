@@ -13,6 +13,8 @@ public sealed class AppSettings
     public bool CloseToTray { get; set; } = true;
     public bool CheckUpdates { get; set; } = true;
     public bool ShowNotifications { get; set; } = true;
+    /// <summary>Secret mode: the home page hides the content of the latest item.</summary>
+    public bool HidePreview { get; set; }
     public bool TrayHintShown { get; set; }
     public string? SkippedVersion { get; set; }
 

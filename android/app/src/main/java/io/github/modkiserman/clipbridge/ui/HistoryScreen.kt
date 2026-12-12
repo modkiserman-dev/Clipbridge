@@ -12,6 +12,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -52,7 +53,7 @@ fun HistoryScreen(app: App, toast: (String) -> Unit) {
         ) {
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                    Muted(if (items.isEmpty()) "보관된 항목이 없습니다." else "누르면 복사 · 핀으로 고정 · 길게 누르면 공유·삭제 · 최근 ${if (kind == HistoryKind.Image) app.settings.historyImages else app.settings.historyTexts}개 보관")
+                    Muted(if (items.isEmpty()) "보관된 항목이 없습니다." else "누르면 복사 · 휴지통으로 삭제 · 핀으로 고정 · 길게 누르면 공유 · 최근 ${if (kind == HistoryKind.Image) app.settings.historyImages else app.settings.historyTexts}개 보관")
                     Spacer(Modifier.weight(1f))
                     if (items.isNotEmpty()) TextButton(onClick = { confirmClear = true }) { Text("모두 지우기") }
                 }
@@ -89,7 +90,10 @@ private fun HistoryTile(app: App, item: HistoryItem, toast: (String) -> Unit) {
             } else Text(item.text ?: "", maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 12.dp))
             Row(Modifier.padding(start = 12.dp, end = 2.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 Text("${item.origin} · ${ago(item.time)}", style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                IconButton(onClick = { app.history.togglePin(item.id) }) {
+                IconButton(onClick = { app.history.remove(item.id) }, modifier = Modifier.size(40.dp)) {
+                    Icon(Icons.Outlined.Delete, contentDescription = "삭제", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                }
+                IconButton(onClick = { app.history.togglePin(item.id) }, modifier = Modifier.size(40.dp)) {
                     Icon(
                         if (item.pinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
                         contentDescription = if (item.pinned) "고정 해제" else "고정",

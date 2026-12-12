@@ -85,6 +85,8 @@ class HomePage : Page
         ShowLatest();
     }
 
+    public override void OnShown() => ShowLatest(); // Secret mode may have changed in the settings.
+
     public void RefreshStatus()
     {
         if (IsDisposed) return;
@@ -114,7 +116,15 @@ class HomePage : Page
         if (latest == null) { copyLatest.Visible = false; preview.Visible = false; return; }
         latestMeta.Text = $"{latest.Origin} · {Theme.Ago(latest.Time)}";
         copyLatest.Visible = true;
-        if (latest.Kind == HistoryKind.Image)
+        if (shell.Settings.HidePreview)
+        {
+            // Secret mode: say what kind of item it is, but not what it holds.
+            preview.Visible = false;
+            latestText.Visible = true;
+            latestText.Text = (latest.Kind == HistoryKind.Image ? "이미지" : "텍스트") + " · 시크릿 모드라서 내용을 숨겼습니다.";
+            latestText.ForeColor = Theme.Muted;
+        }
+        else if (latest.Kind == HistoryKind.Image)
         {
             preview.Image = Thumbnails.Load(shell.History.ImagePath(latest), 720);
             preview.Visible = preview.Image != null;

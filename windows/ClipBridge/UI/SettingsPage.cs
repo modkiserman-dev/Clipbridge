@@ -57,6 +57,7 @@ class SettingsPage : Page
 
         var (clip, clipBody) = NewCard("클립보드 기록");
         clipBody.Controls.Add(Toggle("클립보드 기록 저장", "주고받은 텍스트와 이미지를 이 PC에 보관합니다. 고정한 항목은 개수와 상관없이 남습니다.", s.SaveHistory, v => { s.SaveHistory = v; s.Save(); }));
+        clipBody.Controls.Add(Toggle("시크릿 모드", "홈 화면의 ‘최근 항목’에 내용을 보여 주지 않습니다. 화면을 다른 사람과 같이 볼 때 켜 두세요. 복사와 기록은 그대로 됩니다.", s.HidePreview, v => { s.HidePreview = v; s.Save(); }));
         clipBody.Controls.Add(LimitRow(Theme.IconText, "텍스트", s.HistoryTexts, v => { s.HistoryTexts = v; s.Save(); shell.History.Enforce(); }));
         clipBody.Controls.Add(LimitRow(Theme.IconImage, "이미지", s.HistoryImages, v => { s.HistoryImages = v; s.Save(); shell.History.Enforce(); }));
         Column.Controls.Add(clip);

@@ -44,6 +44,8 @@ class App : Application() {
     val updatePrompt = MutableStateFlow(false)
     /** "system", "light" or "dark"; the UI recomposes when it changes. */
     val themeMode = MutableStateFlow("system")
+    /** Secret mode: the home screen hides the content of the latest item. */
+    val hidePreview = MutableStateFlow(false)
     /** Short text about automatic sending, shown on the home screen. */
     val sendStatus = MutableStateFlow("이 기기에서 보낸 항목은 연결된 모든 기기로 바로 갑니다.")
     /** Bumped when a file is saved to Download/ClipBridge, so the received files list reloads. */
@@ -63,6 +65,7 @@ class App : Application() {
         history = History(filesDir.resolve("history"))
         history.limit = { if (it == HistoryKind.Text) settings.historyTexts else settings.historyImages }
         themeMode.value = settings.themeMode
+        hidePreview.value = settings.hidePreview
         state = try {
             DeviceState(KeystoreStore(this), defaultName())
         } catch (e: Exception) {
@@ -266,6 +269,9 @@ class AppSettings(context: Context) {
     var themeMode: String
         get() = prefs.getString("theme", "system") ?: "system"
         set(v) = prefs.edit().putString("theme", v).apply()
+    var hidePreview: Boolean
+        get() = prefs.getBoolean("hidePreview", false)
+        set(v) = prefs.edit().putBoolean("hidePreview", v).apply()
     var historyTexts: Int
         get() = prefs.getInt("historyTexts", History.MAX_PER_KIND)
         set(v) = prefs.edit().putInt("historyTexts", v.coerceIn(0, History.MAX_PER_KIND)).apply()

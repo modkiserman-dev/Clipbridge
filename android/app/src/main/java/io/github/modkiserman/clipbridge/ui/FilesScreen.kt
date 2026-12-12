@@ -24,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -33,6 +34,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import io.github.modkiserman.clipbridge.App
 import io.github.modkiserman.clipbridge.Files
 import kotlinx.coroutines.Dispatchers
@@ -47,7 +50,10 @@ fun FilesScreen(app: App, toast: (String) -> Unit) {
     val sendStatus by app.sendStatus.collectAsState()
     val reload by app.receivedFiles.collectAsState()
     var received by remember { mutableStateOf<List<Files.Received>?>(null) }
-    LaunchedEffect(reload) { received = withContext(Dispatchers.IO) { try { Files.listReceived(context) } catch (_: Exception) { emptyList() } } }
+    // Reloaded when coming back from the file manager too, where files may have been deleted or renamed.
+    var resumed by remember { mutableIntStateOf(0) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { resumed++ }
+    LaunchedEffect(reload, resumed) { received = withContext(Dispatchers.IO) { try { Files.listReceived(context) } catch (_: Exception) { emptyList() } } }
 
     val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) scope.launch { toast(app.shareFiles(uris)) }
@@ -68,8 +74,11 @@ fun FilesScreen(app: App, toast: (String) -> Unit) {
             Text(sendStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
 
-        SectionCard("받은 파일", info = "다른 기기에서 받은 파일입니다. 다운로드/ClipBridge 폴더에 저장되어 있습니다. 누르면 열립니다.") {
+        SectionCard("받은 파일", info = "다른 기기에서 받은 파일입니다. 다운로드/ClipBridge 폴더에 저장되어 있습니다. 누르면 열립니다. 이름 바꾸기·삭제·옮기기는 ‘받은 파일 폴더 열기’로 파일 관리자에서 할 수 있습니다.") {
             val list = received
+            OutlinedButton(onClick = {
+                if (!Files.openFolder(context, !list.isNullOrEmpty())) toast("파일 관리자를 열지 못했습니다. 내 파일 앱에서 다운로드/ClipBridge 폴더를 열어 주세요.")
+            }) { Text("받은 파일 폴더 열기") }
             when {
                 list == null -> Muted("불러오는 중…")
                 list.isEmpty() -> Muted("아직 받은 파일이 없습니다.")

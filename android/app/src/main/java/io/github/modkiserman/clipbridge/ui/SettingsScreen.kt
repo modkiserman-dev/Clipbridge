@@ -172,6 +172,8 @@ fun SettingsScreen(app: App, toast: (String) -> Unit) {
 
         SectionCard("클립보드 기록") {
             ToggleRow("클립보드 기록 저장", "주고받은 텍스트와 이미지를 이 기기에 보관합니다. 고정한 항목은 개수와 상관없이 남습니다.", history) { history = it; s.saveHistory = it }
+            val secret by app.hidePreview.collectAsState()
+            ToggleRow("시크릿 모드", "홈 화면의 ‘최근 항목’에 내용을 보여 주지 않습니다. 화면을 다른 사람과 같이 볼 때 켜 두세요. 복사와 기록은 그대로 됩니다.", secret) { s.hidePreview = it; app.hidePreview.value = it }
             LimitRow(Icons.Outlined.TextFields, "텍스트", s.historyTexts) { s.historyTexts = it; app.history.enforce() }
             LimitRow(Icons.Outlined.Image, "이미지", s.historyImages) { s.historyImages = it; app.history.enforce() }
         }

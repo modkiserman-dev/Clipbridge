@@ -19,8 +19,8 @@ class FilesPage : Page
     {
         this.shell = shell;
 
-        var (sendCard, sendBody) = NewCard("파일 보내기");
-        sendBody.Controls.Add(Caption("여러 개를 한 번에 골라 연결된 모든 기기로 보냅니다(한 개당 최대 14 MB, 개인 중계 서버에서는 500 MB). 사진을 여러 장 보낼 때도 여기를 쓰세요. 받는 기기에서는 클립보드가 아니라 다운로드\\ClipBridge 폴더에 저장됩니다. 창에 끌어다 놓거나, 탐색기에서 오른쪽 클릭 → 보내기 → ClipBridge를 골라도 됩니다.", Theme.Body, Theme.Muted));
+        string limit = Protocol.MaxFileFor(shell.Sync.State.Group.Server) > Protocol.MaxData ? "500 MB" : "14 MB(개인 중계 서버에서는 500 MB)";
+        var (sendCard, sendBody) = NewCard("파일 보내기", $"여러 개를 한 번에 골라 연결된 모든 기기로 보냅니다. 한 개당 최대 {limit}입니다.\n사진을 여러 장 보낼 때도 여기를 쓰세요. 받는 기기에서는 클립보드가 아니라 다운로드\\ClipBridge 폴더에 저장됩니다.\n창에 끌어다 놓거나, 탐색기에서 오른쪽 클릭 → 보내기 → ClipBridge를 골라도 됩니다.");
         var pick = new FlatButton("파일 선택", primary: true);
         pick.Click += (_, _) => shell.ChooseFilesToSend();
         sendBody.Controls.Add(Row(pick));
@@ -28,8 +28,7 @@ class FilesPage : Page
         sendBody.Controls.Add(sendStatus);
         Column.Controls.Add(sendCard);
 
-        var (receivedCard, receivedBody) = NewCard("받은 파일");
-        receivedBody.Controls.Add(Caption("다른 기기에서 받은 파일입니다. 누르면 열리고, 오른쪽 클릭으로 폴더에서 보거나 다시 보낼 수 있습니다.", Theme.Body, Theme.Muted));
+        var (receivedCard, receivedBody) = NewCard("받은 파일", "다른 기기에서 받은 파일입니다. 다운로드\\ClipBridge 폴더에 저장되어 있습니다.\n누르면 열리고, 오른쪽 클릭으로 폴더에서 보거나 다른 기기로 다시 보낼 수 있습니다.");
         var folder = new FlatButton("받은 파일 폴더 열기");
         folder.Click += (_, _) => FileTransfer.OpenFolder();
         receivedBody.Controls.Add(Row(folder));

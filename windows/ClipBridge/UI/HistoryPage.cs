@@ -54,7 +54,7 @@ class HistoryPage : Page
     void Fill()
     {
         dirty = false;
-        hint.Text = $"최근 텍스트 {shell.Settings.HistoryTexts}개, 이미지 {shell.Settings.HistoryImages}개까지 보관합니다(설정에서 변경). 누르면 바로 복사되고, 핀을 누르면 고정됩니다. 고정한 항목은 지워지지 않습니다. 오른쪽 클릭으로 저장·삭제할 수 있습니다.";
+        hint.Text = $"최근 텍스트 {shell.Settings.HistoryTexts}개, 이미지 {shell.Settings.HistoryImages}개까지 보관합니다(설정에서 변경). 누르면 바로 복사되고, 휴지통을 누르면 삭제, 핀을 누르면 고정됩니다. 고정한 항목은 지워지지 않습니다. 오른쪽 클릭으로 저장·삭제할 수 있습니다.";
         grid.SuspendLayout();
         foreach (Control c in grid.Controls.Cast<Control>().ToList()) c.Dispose();
         grid.Controls.Clear();
@@ -85,22 +85,43 @@ class HistoryPage : Page
     }
 }
 
-/// <summary>Pin button drawn in the bottom-right corner of a history tile.</summary>
-static class PinGlyph
+/// <summary>Delete and pin buttons drawn in the bottom-right corner of a history tile (delete on the left).</summary>
+static class TileGlyphs
 {
-    const string Outline = "\uE718", Filled = "\uE840";
-    public static Rectangle Area(Control tile) => new(tile.Width - 36, tile.Height - 36, 30, 30);
+    const string PinOutline = "\uE718", PinFilled = "\uE840";
+    public enum Spot { None, Delete, Pin }
 
-    public static void Draw(Graphics g, Control tile, bool pinned, bool hover)
+    public static Rectangle Pin(Control tile) => new(tile.Width - 36, tile.Height - 36, 30, 30);
+    public static Rectangle Delete(Control tile) => new(tile.Width - 68, tile.Height - 36, 30, 30);
+
+    public static Spot At(Control tile, Point p) => Pin(tile).Contains(p) ? Spot.Pin : Delete(tile).Contains(p) ? Spot.Delete : Spot.None;
+
+    public static void Draw(Graphics g, Control tile, bool pinned, Spot hover)
     {
-        var r = Area(tile);
-        if (hover)
+        foreach (var (spot, r) in new[] { (Spot.Delete, Delete(tile)), (Spot.Pin, Pin(tile)) })
         {
-            using var path = Theme.Round(r, 6);
-            using var fill = new SolidBrush(Theme.Hover);
-            g.FillPath(fill, path);
+            if (hover == spot)
+            {
+                using var path = Theme.Round(r, 6);
+                using var fill = new SolidBrush(Theme.Hover);
+                g.FillPath(fill, path);
+            }
+            if (spot == Spot.Pin)
+                TextRenderer.DrawText(g, pinned ? PinFilled : PinOutline, Theme.Icons, r, pinned ? Theme.Accent : Theme.Muted, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            else
+                TextRenderer.DrawText(g, Theme.IconDelete, Theme.Icons, r, hover == spot ? Theme.Danger : Theme.Muted, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
         }
-        TextRenderer.DrawText(g, pinned ? Filled : Outline, Theme.Icons, r, pinned ? Theme.Accent : Theme.Muted, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+    }
+
+    /// <summary>Handles a left click on a tile: delete, pin, or (elsewhere) copy.</summary>
+    public static async Task Click(MainForm shell, HistoryItem item, Control tile, Point p)
+    {
+        switch (At(tile, p))
+        {
+            case Spot.Pin: shell.History.TogglePin(item.Id); break;
+            case Spot.Delete: shell.History.Remove(item.Id); break;
+            default: await shell.CopyItem(item); break;
+        }
     }
 }
 
@@ -122,24 +143,22 @@ class ImageTile : Control
         thumb = Thumbnails.Load(shell.History.ImagePath(item), 360);
         ContextMenuStrip = HistoryPage.Menu(shell, item);
         AccessibleName = $"이미지, {item.Origin}, {Theme.Ago(item.Time)}";
-        new ToolTip().SetToolTip(this, "클릭해서 복사 · 핀을 눌러 고정");
+        new ToolTip().SetToolTip(this, "클릭해서 복사 · 휴지통으로 삭제 · 핀으로 고정");
     }
 
-    bool pinHover;
+    TileGlyphs.Spot spot;
     protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
-    protected override void OnMouseLeave(EventArgs e) { hover = false; pinHover = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseLeave(EventArgs e) { hover = false; spot = TileGlyphs.Spot.None; Invalidate(); base.OnMouseLeave(e); }
     protected override void OnMouseMove(MouseEventArgs e)
     {
-        bool over = PinGlyph.Area(this).Contains(e.Location);
-        if (over != pinHover) { pinHover = over; Invalidate(); }
+        var over = TileGlyphs.At(this, e.Location);
+        if (over != spot) { spot = over; Invalidate(); }
         base.OnMouseMove(e);
     }
     protected override async void OnMouseClick(MouseEventArgs e)
     {
         base.OnMouseClick(e);
-        if (e.Button != MouseButtons.Left) return;
-        if (PinGlyph.Area(this).Contains(e.Location)) shell.History.TogglePin(item.Id);
-        else await shell.CopyItem(item);
+        if (e.Button == MouseButtons.Left) await TileGlyphs.Click(shell, item, this, e.Location);
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -163,9 +182,9 @@ class ImageTile : Control
             g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
             g.DrawImage(thumb, area.X + (area.Width - w) / 2, area.Y + (area.Height - h) / 2, w, h);
         }
-        TextRenderer.DrawText(g, item.Origin, Theme.Small, new Rectangle(10, Height - 38, Width - 50, 18), Theme.Text, TextFormatFlags.EndEllipsis);
-        TextRenderer.DrawText(g, Theme.Ago(item.Time), Theme.Small, new Rectangle(10, Height - 20, Width - 50, 16), Theme.Muted, TextFormatFlags.EndEllipsis);
-        PinGlyph.Draw(g, this, item.Pinned, pinHover);
+        TextRenderer.DrawText(g, item.Origin, Theme.Small, new Rectangle(10, Height - 38, Width - 82, 18), Theme.Text, TextFormatFlags.EndEllipsis);
+        TextRenderer.DrawText(g, Theme.Ago(item.Time), Theme.Small, new Rectangle(10, Height - 20, Width - 82, 16), Theme.Muted, TextFormatFlags.EndEllipsis);
+        TileGlyphs.Draw(g, this, item.Pinned, spot);
     }
 
     protected override void Dispose(bool disposing) { if (disposing) { thumb?.Dispose(); ContextMenuStrip?.Dispose(); } base.Dispose(disposing); }
@@ -192,21 +211,19 @@ class TextTile : Control
         AccessibleName = "텍스트: " + preview;
     }
 
-    bool pinHover;
+    TileGlyphs.Spot spot;
     protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
-    protected override void OnMouseLeave(EventArgs e) { hover = false; pinHover = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseLeave(EventArgs e) { hover = false; spot = TileGlyphs.Spot.None; Invalidate(); base.OnMouseLeave(e); }
     protected override void OnMouseMove(MouseEventArgs e)
     {
-        bool over = PinGlyph.Area(this).Contains(e.Location);
-        if (over != pinHover) { pinHover = over; Invalidate(); }
+        var over = TileGlyphs.At(this, e.Location);
+        if (over != spot) { spot = over; Invalidate(); }
         base.OnMouseMove(e);
     }
     protected override async void OnMouseClick(MouseEventArgs e)
     {
         base.OnMouseClick(e);
-        if (e.Button != MouseButtons.Left) return;
-        if (PinGlyph.Area(this).Contains(e.Location)) shell.History.TogglePin(item.Id);
-        else await shell.CopyItem(item);
+        if (e.Button == MouseButtons.Left) await TileGlyphs.Click(shell, item, this, e.Location);
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -223,8 +240,8 @@ class TextTile : Control
             g.DrawPath(pen, path);
         }
         TextRenderer.DrawText(g, preview, Theme.Body, new Rectangle(14, 8, Width - 60, 40), Theme.Text, TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-        TextRenderer.DrawText(g, $"{item.Origin} · {Theme.Ago(item.Time)}", Theme.Small, new Rectangle(14, Height - 24, Width - 60, 18), Theme.Muted, TextFormatFlags.EndEllipsis);
-        PinGlyph.Draw(g, this, item.Pinned, pinHover);
+        TextRenderer.DrawText(g, $"{item.Origin} · {Theme.Ago(item.Time)}", Theme.Small, new Rectangle(14, Height - 24, Width - 92, 18), Theme.Muted, TextFormatFlags.EndEllipsis);
+        TileGlyphs.Draw(g, this, item.Pinned, spot);
     }
 
     protected override void Dispose(bool disposing) { if (disposing) ContextMenuStrip?.Dispose(); base.Dispose(disposing); }

@@ -1,11 +1,14 @@
 package io.github.modkiserman.clipbridge
 
+import android.app.DownloadManager
+import android.content.ActivityNotFoundException
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
@@ -86,6 +89,24 @@ object Files {
             list += Received(f.name, FileProvider.getUriForFile(context, context.packageName + ".files", f), mime, f.length(), f.lastModified())
         }
         return list
+    }
+
+    /**
+     * Opens Download/ClipBridge in the system file manager (Download when nothing was received yet). Where the file
+     * manager cannot open a folder directly, opens the system Downloads screen. Returns false when nothing opened.
+     */
+    fun openFolder(context: Context, hasFiles: Boolean): Boolean {
+        val intents = mutableListOf<Intent>()
+        if (Build.VERSION.SDK_INT >= 29) {
+            val folder = DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:" + if (hasFiles) FOLDER else "Download")
+            intents += Intent(Intent.ACTION_VIEW).setDataAndType(folder, DocumentsContract.Document.MIME_TYPE_DIR)
+        }
+        intents += Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)
+        for (intent in intents) {
+            try { context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); return true }
+            catch (_: ActivityNotFoundException) { } catch (_: SecurityException) { }
+        }
+        return false
     }
 
     fun openIntent(saved: Saved): Intent = Intent(Intent.ACTION_VIEW)
