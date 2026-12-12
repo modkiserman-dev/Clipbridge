@@ -129,6 +129,16 @@ static class Theme
         }
     }
 
+    public const string IconRefresh = "\uE72C";
+
+    /// <summary>The first non-transparent background color from this control up through its parents.</summary>
+    public static Color SolidBackColor(Control? control)
+    {
+        for (var c = control; c != null; c = c.Parent)
+            if (c.BackColor.A == 255) return c.BackColor;
+        return Surface;
+    }
+
     public static GraphicsPath Round(Rectangle r, int radius)
     {
         var path = new GraphicsPath();
@@ -294,6 +304,7 @@ class InputBox : Panel
         Box = new TextBox { BorderStyle = BorderStyle.None, TextAlign = align, Font = font ?? Theme.Body, BackColor = Theme.Background, ForeColor = Theme.Text };
         Controls.Add(Box);
         Size = new Size(width, Theme.ControlHeight);
+        Box.TextChanged += (_, e) => OnTextChanged(e);
         Box.Enter += (_, _) => Invalidate();
         Box.Leave += (_, _) => Invalidate();
         Click += (_, _) => Box.Focus();
@@ -311,9 +322,14 @@ class InputBox : Panel
         Box.Location = new Point(pad, (Height - Box.Height) / 2);
     }
 
+    /// <summary>Shows grey hint text while the box is empty.</summary>
+    public string Placeholder { get => Box.PlaceholderText; set => Box.PlaceholderText = value; }
+
     protected override void OnPaintBackground(PaintEventArgs e)
     {
-        e.Graphics.Clear(Parent?.BackColor ?? Theme.Surface);
+        // Paint the corners outside the rounded border in the color actually behind the box.
+        // Rows are transparent, and clearing with a transparent color leaves the corners black.
+        e.Graphics.Clear(Theme.SolidBackColor(Parent));
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
         using var path = Theme.Round(new Rectangle(0, 0, Width - 1, Height - 1), Theme.Scale(6));
         using var fill = new SolidBrush(Theme.Background);

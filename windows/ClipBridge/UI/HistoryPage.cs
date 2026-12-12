@@ -5,7 +5,7 @@ class HistoryPage : Page
     readonly MainForm shell;
     readonly FlatButton imagesTab = new("이미지");
     readonly FlatButton textsTab = new("텍스트");
-    readonly TextBox search = new() { Width = 260, PlaceholderText = "텍스트 검색", Margin = new Padding(16, 4, 8, 0), BackColor = Theme.Surface, ForeColor = Theme.Text };
+    readonly InputBox search = new(Theme.Scale(260)) { Placeholder = "텍스트 검색", Margin = new Padding(16, 0, 8, 0) };
     readonly FlowLayoutPanel grid = new() { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = true, BackColor = Theme.Background, Margin = new Padding(0, 8, 0, 0) };
     readonly Label empty;
     readonly Label hint;
