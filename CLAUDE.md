@@ -19,4 +19,5 @@
 
 - `main`의 `VERSION` 파일을 바꾸면 GitHub Actions가 자동으로 릴리스를 만듭니다. 사용자가 요청할 때만 바꿉니다.
 - 작업은 `main`이 아닌 별도 브랜치에 올립니다.
+- 패치가 완성되면(브랜치에 올리고 CI가 통과하면) 따로 묻지 않고 `main`으로 합치는 PR을 만들고, 사용자에게 PR 링크와 함께 Merge 버튼을 누르면 된다고 알려 줍니다. 클라우드 세션에서는 `main`에 직접 푸시할 수 없습니다. `gh pr create`도 막혀 있으니 REST API(`gh api repos/modkiserman-dev/Clipbridge/pulls`)로 만듭니다.
 - 클라우드 작업 환경은 리눅스라서 Windows 앱을 실행해 볼 수 없고, Android도 실제 기기·에뮬레이터 없이 빌드와 단위 테스트까지만 가능합니다. 화면에서의 실제 동작 확인은 사용자에게 부탁합니다.
