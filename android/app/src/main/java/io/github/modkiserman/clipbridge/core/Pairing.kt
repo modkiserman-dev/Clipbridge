@@ -70,14 +70,22 @@ class PairInvite(private val relay: Relay, private val state: DeviceState) {
             try {
                 withTimeout(expiresAt - System.currentTimeMillis()) {
                     relay.subscribe(server, topic, since) { ev ->
-                        since = ev.id
-                        val m = try { Protocol.decode(ev.message, key, Protocol.PAIR_AAD) } catch (_: Exception) { return@subscribe }
-                        if (m.type != "join" || m.nonce == null || m.pub == null || m.from == null || !handled.add(m.nonce)) return@subscribe
+                        val m = try { Protocol.decode(ev.message, key, Protocol.PAIR_AAD) } catch (_: Exception) { since = ev.id; return@subscribe }
+                        if (m.type != "join" || m.nonce == null || m.pub == null || m.from == null || !handled.add(m.nonce)) { since = ev.id; return@subscribe }
                         val mine = Crypto.newKey()
                         val shared = Crypto.agree(mine.private, m.pub)
-                        relay.publish(server, topic, Protocol.encode(Message("offer", nonce = m.nonce, pub = Crypto.publicText(mine)), key, Protocol.PAIR_AAD), null)
-                        onRequest(JoinRequest(m.nonce, m.from, Crypto.cleanName(m.name, "새 기기"), m.platform ?: "", PairCode.sas(shared), Crypto.hkdf(shared, "ClipBridge/v1/wrap")))
-                        shared.fill(0)
+                        try {
+                            relay.publish(server, topic, Protocol.encode(Message("offer", nonce = m.nonce, pub = Crypto.publicText(mine)), key, Protocol.PAIR_AAD), null)
+                            onRequest(JoinRequest(m.nonce, m.from, Crypto.cleanName(m.name, "새 기기"), m.platform ?: "", PairCode.sas(shared), Crypto.hkdf(shared, "ClipBridge/v1/wrap")))
+                            since = ev.id
+                        } catch (e: Exception) {
+                            // The answer did not go out: forget this request and do not move past it,
+                            // so it is read and answered again once the connection comes back.
+                            handled.remove(m.nonce)
+                            throw e
+                        } finally {
+                            shared.fill(0)
+                        }
                     }
                 }
             } catch (e: TimeoutCancellationException) {
@@ -151,7 +159,8 @@ object PairJoin {
             delay(300) // Let the subscription open before the request goes out.
             relay.publish(server, topic, Protocol.encode(
                 Message("join", nonce = nonce, from = state.deviceId, name = state.displayName, platform = platform, pub = Crypto.publicText(mine)), key, Protocol.PAIR_AAD), null)
-            withTimeout(180_000) { result.await() }
+            // As long as a code is valid, so a slow approval on the other device still gets through.
+            withTimeout(10 * 60_000L) { result.await() }
         } catch (e: TimeoutCancellationException) {
             throw PairException(if (wrap == null) "코드에 해당하는 기기를 찾지 못했습니다. 코드와 상대 기기의 ‘기기 추가’ 화면을 확인해 주세요." else "상대 기기에서 허용하지 않았습니다.")
         } finally {

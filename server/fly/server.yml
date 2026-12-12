@@ -20,5 +20,11 @@ attachment-expiry-duration: "12h"
 visitor-attachment-total-size-limit: "500M"
 visitor-attachment-daily-bandwidth-limit: "2G"
 
+# Request limits per visitor (IP address). Devices on the same home network count as one
+# visitor, and the defaults (60 at once, then 1 every 5 s) were easy to hit while pairing.
+visitor-request-limit-burst: 600
+visitor-request-limit-replenish: "1s"
+visitor-subscription-limit: 100
+
 # ClipBridge does not use the web app.
 web-root: "disable"

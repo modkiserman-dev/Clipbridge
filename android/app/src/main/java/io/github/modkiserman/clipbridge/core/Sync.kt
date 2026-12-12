@@ -1,6 +1,7 @@
 package io.github.modkiserman.clipbridge.core
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -29,6 +30,8 @@ class Sync(private val relay: Relay, val state: DeviceState, private val platfor
     private val startedAt = Crypto.now()
     private var loop: Job? = null
     private var round: Job? = null
+    /** Set while waiting to retry after a failed connection; completing it retries at once. */
+    @Volatile private var retryWait: CompletableDeferred<Unit>? = null
     @Volatile private var needHello = true
     @Volatile private var lastAnswer = 0L
     @Volatile private var lastAsk = 0L
@@ -112,7 +115,9 @@ class Sync(private val relay: Relay, val state: DeviceState, private val platfor
                 failures++
                 val wait = listOf(2, 5, 15, 30, 60)[minOf(failures - 1, 4)]
                 set(SyncStatus.Offline, "오프라인 · ${wait}초 후 다시 연결 (${e.message ?: "인터넷 연결 확인"})")
-                delay(wait * 1000L)
+                val waiting = CompletableDeferred<Unit>()
+                retryWait = waiting
+                try { withTimeoutOrNull(wait * 1000L) { waiting.await() } } finally { retryWait = null }
             } finally {
                 round?.cancel() // Never leave a subscription running behind the loop.
                 round = null
@@ -133,6 +138,13 @@ class Sync(private val relay: Relay, val state: DeviceState, private val platfor
     /** True when devices should be asked to answer: some were not heard from lately or looked offline. */
     private fun needsCheck() = Crypto.now() - lastAsk > answerTimeoutMs &&
         state.memberList.any { it.second.away || Crypto.now() - it.second.lastSeen > FRESH_MS }
+
+    /** Connects again now: skips the wait after a failure, or reopens the connection and asks the other devices to answer. */
+    fun reconnect() {
+        val waiting = retryWait
+        if (waiting != null) { waiting.complete(Unit); return }
+        resubscribe()
+    }
 
     private fun resubscribe() {
         needHello = true

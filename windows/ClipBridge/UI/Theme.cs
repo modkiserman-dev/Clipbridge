@@ -129,7 +129,9 @@ static class Theme
         }
     }
 
-    public const string IconRefresh = "\uE72C";
+    /// <summary>Mixes two colors; amount 0 gives a, 1 gives b.</summary>
+    public static Color Blend(Color a, Color b, double amount) => Color.FromArgb(
+        (int)Math.Round(a.R + (b.R - a.R) * amount), (int)Math.Round(a.G + (b.G - a.G) * amount), (int)Math.Round(a.B + (b.B - a.B) * amount));
 
     /// <summary>The first non-transparent background color from this control up through its parents.</summary>
     public static Color SolidBackColor(Control? control)
@@ -503,6 +505,49 @@ class FlatButton : Button
         var b = new FlatButton(text) { ForeColor = Theme.Danger };
         return b;
     }
+
+    // Drawn by hand as a rounded box. The native flat button is square and draws a
+    // rectangular focus/default frame, which showed up around and behind rounded shapes.
+    bool hover, pressed;
+
+    protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { hover = pressed = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) { pressed = true; Invalidate(); } base.OnMouseDown(e); }
+    protected override void OnMouseUp(MouseEventArgs e) { pressed = false; Invalidate(); base.OnMouseUp(e); }
+    protected override void OnEnabledChanged(EventArgs e) { if (!Enabled) hover = pressed = false; Invalidate(); base.OnEnabledChanged(e); }
+
+    protected override void OnPaintBackground(PaintEventArgs e) { }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        var behind = Theme.SolidBackColor(Parent);
+        g.Clear(behind);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        var fill = BackColor;
+        if (Enabled && pressed && !FlatAppearance.MouseDownBackColor.IsEmpty) fill = FlatAppearance.MouseDownBackColor;
+        else if (Enabled && (hover || pressed) && !FlatAppearance.MouseOverBackColor.IsEmpty) fill = FlatAppearance.MouseOverBackColor;
+        if (!Enabled) fill = Theme.Blend(fill, behind, 0.5);
+        var r = new Rectangle(0, 0, Width - 1, Height - 1);
+        using (var path = Theme.Round(r, Theme.Scale(6)))
+        {
+            using var brush = new SolidBrush(fill);
+            g.FillPath(brush, path);
+            if (FlatAppearance.BorderSize > 0)
+            {
+                using var pen = new Pen(Enabled ? FlatAppearance.BorderColor : Theme.Blend(FlatAppearance.BorderColor, behind, 0.5));
+                g.DrawPath(pen, path);
+            }
+        }
+        if (Focused && ShowFocusCues)
+        {
+            using var ring = Theme.Round(Rectangle.Inflate(r, -2, -2), Theme.Scale(5));
+            using var pen = new Pen(Theme.Accent, 1.5f);
+            g.DrawPath(pen, ring);
+        }
+        var text = Enabled ? ForeColor : Theme.Blend(ForeColor, fill, 0.5);
+        TextRenderer.DrawText(g, Text, Font, ClientRectangle, text, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+    }
 }
 
 /// <summary>Sidebar entry: icon + label, highlighted when selected.</summary>
@@ -551,5 +596,71 @@ class NavButton : Control
         TextRenderer.DrawText(g, Icon, Theme.Icons, new Rectangle(22, 0, 28, Height), color, TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter);
         TextRenderer.DrawText(g, Text, selected ? Theme.Bold : Theme.Body, new Rectangle(56, 0, Width - 60, Height), color, TextFormatFlags.VerticalCenter | TextFormatFlags.Left);
         if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(g, r);
+    }
+}
+
+/// <summary>Borderless round refresh button, like a browser's: a thick circular arrow, with a round highlight on hover.</summary>
+class RefreshButton : Control
+{
+    bool hover, pressed;
+
+    public RefreshButton()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        Size = new Size(Theme.Scale(36), Theme.Scale(36));
+        Cursor = Cursors.Hand;
+        TabStop = true;
+        AccessibleRole = AccessibleRole.PushButton;
+        AccessibleName = "연결 새로고침";
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { hover = pressed = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) { pressed = true; Invalidate(); } base.OnMouseDown(e); }
+    protected override void OnMouseUp(MouseEventArgs e) { pressed = false; Invalidate(); base.OnMouseUp(e); }
+    protected override void OnEnabledChanged(EventArgs e) { if (!Enabled) hover = pressed = false; Cursor = Enabled ? Cursors.Hand : Cursors.Default; Invalidate(); base.OnEnabledChanged(e); }
+    protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+    protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+    protected override void OnKeyDown(KeyEventArgs e) { if (Enabled && e.KeyCode is Keys.Enter or Keys.Space) OnClick(EventArgs.Empty); base.OnKeyDown(e); }
+    protected override void OnClick(EventArgs e) { if (Enabled) base.OnClick(e); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        var behind = Theme.SolidBackColor(Parent);
+        g.Clear(behind);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        var circle = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+        if (Enabled && (hover || pressed))
+        {
+            using var fill = new SolidBrush(pressed ? Theme.Blend(Theme.Hover, Theme.Text, 0.12) : Theme.Hover);
+            g.FillEllipse(fill, circle);
+        }
+        if (Focused && ShowFocusCues)
+        {
+            using var ring = new Pen(Theme.Accent, 1.5f);
+            g.DrawEllipse(ring, RectangleF.Inflate(circle, -1, -1));
+        }
+
+        var color = Enabled ? Theme.Text : Theme.Blend(Theme.Text, behind, 0.6);
+        float scale = Theme.Scale(100) / 100f;
+        float cx = Width / 2f, cy = Height / 2f, radius = 7f * scale;
+        // A circle open at the upper right, drawn clockwise, ending in an arrowhead.
+        const float start = 20f, sweep = 295f;
+        using (var pen = new Pen(color, 2f * scale))
+            g.DrawArc(pen, cx - radius, cy - radius, radius * 2, radius * 2, start, sweep);
+        double end = (start + sweep) * Math.PI / 180;
+        var tip = new PointF(cx + radius * (float)Math.Cos(end), cy + radius * (float)Math.Sin(end));
+        var forward = new PointF(-(float)Math.Sin(end), (float)Math.Cos(end)); // clockwise direction
+        var outward = new PointF((float)Math.Cos(end), (float)Math.Sin(end));
+        float head = 4f * scale;
+        var points = new[]
+        {
+            new PointF(tip.X + forward.X * head * 0.9f, tip.Y + forward.Y * head * 0.9f),
+            new PointF(tip.X - forward.X * head * 0.25f + outward.X * head, tip.Y - forward.Y * head * 0.25f + outward.Y * head),
+            new PointF(tip.X - forward.X * head * 0.25f - outward.X * head, tip.Y - forward.Y * head * 0.25f - outward.Y * head),
+        };
+        using var arrow = new SolidBrush(color);
+        g.FillPolygon(arrow, points);
     }
 }

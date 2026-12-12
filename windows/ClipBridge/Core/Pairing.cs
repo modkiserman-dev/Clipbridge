@@ -80,16 +80,23 @@ public sealed class PairInvite : IAsyncDisposable
                 {
                     await relay.Subscribe(server, topic, since, async ev =>
                     {
-                        since = ev.Id;
                         Message m;
-                        try { m = Protocol.Decode(ev.Message, key, Protocol.PairAad); } catch { return; }
-                        if (m.Type != "join" || m.Nonce == null || m.Pub == null || m.From == null || !handled.Add(m.Nonce)) return;
+                        try { m = Protocol.Decode(ev.Message, key, Protocol.PairAad); } catch { since = ev.Id; return; }
+                        if (m.Type != "join" || m.Nonce == null || m.Pub == null || m.From == null || !handled.Add(m.Nonce)) { since = ev.Id; return; }
                         using var mine = Crypto.NewKey();
                         byte[] shared = Crypto.Agree(mine, m.Pub);
                         try
                         {
                             await relay.Publish(server, topic, Protocol.Encode(new Message { Type = "offer", Nonce = m.Nonce, Pub = Crypto.Public(mine) }, key, Protocol.PairAad), null, stop.Token);
                             Requested?.Invoke(new JoinRequest(m.Nonce, m.From, Crypto.CleanName(m.Name, "새 기기"), m.Platform ?? "", PairCode.Sas(shared), Crypto.Hkdf(shared, "ClipBridge/v1/wrap")));
+                            since = ev.Id;
+                        }
+                        catch
+                        {
+                            // The answer did not go out: forget this request and do not move past it,
+                            // so it is read and answered again once the connection comes back.
+                            handled.Remove(m.Nonce);
+                            throw;
                         }
                         finally { CryptographicOperations.ZeroMemory(shared); }
                     }, stop.Token);
@@ -129,7 +136,8 @@ public static class PairJoin
         string nonce = Crypto.B64(Crypto.Random(16));
         using var mine = Crypto.NewKey();
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-        timeout.CancelAfter(TimeSpan.FromMinutes(3));
+        // As long as a code is valid, so a slow approval on the other device still gets through.
+        timeout.CancelAfter(TimeSpan.FromMinutes(10));
         var result = new TaskCompletionSource<Group>(TaskCreationOptions.RunContinuationsAsynchronously);
         byte[]? wrap = null;
         string since = "1m";

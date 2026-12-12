@@ -16,6 +16,9 @@ class AddDeviceDialog : Form
     readonly Queue<JoinRequest> pending = new();
     PairInvite? invite;
     JoinRequest? current;
+    /// <summary>Devices approved here but not yet heard from in the group, with their last-seen time at approval.</summary>
+    readonly Dictionary<string, (string Name, long? SeenBefore)> waiting = new();
+    readonly System.Windows.Forms.Timer waitTimer = new() { Interval = 60_000 };
 
     public AddDeviceDialog(MainForm shell)
     {
@@ -59,7 +62,29 @@ class AddDeviceDialog : Form
         allow.Click += async (_, _) => await Answer(true);
         deny.Click += async (_, _) => await Answer(false);
         timer.Tick += (_, _) => Tick();
+        waitTimer.Tick += (_, _) =>
+        {
+            waitTimer.Stop();
+            if (waiting.Count == 0) return;
+            info.Text = $"‘{string.Join("’, ‘", waiting.Values.Select(w => w.Name))}’이(가) 아직 연결을 마치지 못했습니다. 상대 기기 화면을 확인하고, 실패했다고 나오면 그 기기에서 코드를 다시 입력해 주세요.";
+        };
     }
+
+    /// <summary>Confirms an approved device once it has actually said hello in the group.</summary>
+    void CheckJoined()
+    {
+        if (IsDisposed || waiting.Count == 0) return;
+        var members = shell.Sync.State.Members.ToDictionary(m => m.Key, m => m.Value);
+        foreach (var (id, w) in waiting.ToList())
+        {
+            if (!members.TryGetValue(id, out var m) || m.LastSeen == w.SeenBefore) continue;
+            waiting.Remove(id);
+            info.Text = $"‘{m.Name}’을(를) 연결했습니다. 다른 기기도 같은 코드로 추가할 수 있습니다.";
+        }
+        if (waiting.Count == 0) waitTimer.Stop();
+    }
+
+    void OnStateChanged() => shell.OnUi(CheckJoined);
 
     protected override void OnShown(EventArgs e)
     {
@@ -68,6 +93,7 @@ class AddDeviceDialog : Form
         invite.Requested += r => shell.OnUi(() => { pending.Enqueue(r); if (current == null) Next(); });
         invite.Failed += m => shell.OnUi(() => info.Text = "중계 서버 연결이 불안정합니다: " + m);
         invite.Start();
+        shell.Sync.State.Changed += OnStateChanged;
         code.Text = PairCode.Display(invite.Code);
         info.Text = "코드는 10분 동안 유효합니다. 상대 기기가 코드를 입력하면 여기에서 허용 여부를 묻습니다.";
         Tick();
@@ -107,9 +133,19 @@ class AddDeviceDialog : Form
         var request = current;
         try
         {
+            long? seenBefore = shell.Sync.State.Members.Where(m => m.Key == request.DeviceId).Select(m => (long?)m.Value.LastSeen).FirstOrDefault();
             if (approve) await invite.Approve(request, default);
             else await invite.Reject(request, default);
-            info.Text = approve ? $"‘{request.Name}’을(를) 연결했습니다. 다른 기기도 같은 코드로 추가할 수 있습니다." : "요청을 거부했습니다.";
+            if (approve)
+            {
+                // Sending the approval is not the end: the other device still has to receive it and join.
+                waiting[request.DeviceId] = (request.Name, seenBefore);
+                info.Text = $"허용했습니다. ‘{request.Name}’이(가) 연결을 마치기를 기다리는 중…";
+                waitTimer.Stop();
+                waitTimer.Start();
+                CheckJoined();
+            }
+            else info.Text = "요청을 거부했습니다.";
         }
         catch (Exception e) { info.Text = "응답을 보내지 못했습니다: " + e.Message; allow.Enabled = deny.Enabled = true; return; }
         Next();
@@ -119,6 +155,9 @@ class AddDeviceDialog : Form
     {
         timer.Stop();
         timer.Dispose();
+        waitTimer.Stop();
+        waitTimer.Dispose();
+        shell.Sync.State.Changed -= OnStateChanged;
         base.OnFormClosed(e);
         if (invite != null) await invite.DisposeAsync();
     }

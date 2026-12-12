@@ -93,9 +93,11 @@ public sealed class MainForm : Form
         Theme.TitleBar(this);
 
         var content = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Background };
-        banner = new Panel { Dock = DockStyle.Top, Height = 48, Visible = false, BackColor = Theme.AccentSoft, Padding = new Padding(20, 0, 12, 0) };
+        // Tall enough for the buttons with room above and below; buttons sit on the same center line as the text.
+        int bannerHeight = Theme.ControlHeight + Theme.Scale(24);
+        banner = new Panel { Dock = DockStyle.Top, Height = bannerHeight, Visible = false, BackColor = Theme.AccentSoft, Padding = new Padding(20, 0, 12, 0) };
         bannerText = new Label { AutoSize = false, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, ForeColor = Theme.Text, Font = Theme.Body };
-        bannerButtons = new FlowLayoutPanel { Dock = DockStyle.Right, AutoSize = true, WrapContents = false, BackColor = Theme.AccentSoft, Padding = new Padding(0, 8, 0, 0) };
+        bannerButtons = new FlowLayoutPanel { Dock = DockStyle.Right, AutoSize = true, WrapContents = false, BackColor = Theme.AccentSoft, Padding = new Padding(0, (bannerHeight - Theme.ControlHeight) / 2, 0, 0) };
         sidebarStatus = new Label { Dock = DockStyle.Bottom, Height = 52, Padding = new Padding(22, 0, 8, 0), TextAlign = ContentAlignment.MiddleLeft, Font = Theme.Small, ForeColor = Theme.Muted };
 
         var sidebar = new Panel { Dock = DockStyle.Left, Width = 230, BackColor = Theme.Surface };
