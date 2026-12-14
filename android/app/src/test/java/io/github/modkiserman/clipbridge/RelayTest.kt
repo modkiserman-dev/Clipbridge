@@ -1,6 +1,5 @@
 package io.github.modkiserman.clipbridge
 
-import com.sun.net.httpserver.HttpServer
 import io.github.modkiserman.clipbridge.core.NtfyRelay
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -10,9 +9,9 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.net.InetSocketAddress
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 class RelayTest {
@@ -22,22 +21,24 @@ class RelayTest {
      */
     @Test fun cancellingAStreamEndsItAtOnce() = runBlocking {
         val release = CountDownLatch(1)
-        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        server.createContext("/") { ex ->
+        val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+        Thread {
             try {
-                ex.sendResponseHeaders(200, 0)
-                ex.responseBody.write("{\"event\":\"message\",\"id\":\"a1\",\"message\":\"x\"}\n".toByteArray())
-                ex.responseBody.flush()
-                release.await(30, TimeUnit.SECONDS) // Silent, like ntfy between keepalives.
-                ex.close()
+                server.accept().use { socket ->
+                    val input = socket.getInputStream().bufferedReader()
+                    while (!input.readLine().isNullOrEmpty()) { } // Request headers.
+                    val out = socket.getOutputStream()
+                    out.write("HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n".toByteArray())
+                    out.write("{\"event\":\"message\",\"id\":\"a1\",\"message\":\"x\"}\n".toByteArray())
+                    out.flush()
+                    release.await(30, TimeUnit.SECONDS) // Silent, like ntfy between keepalives.
+                }
             } catch (_: Exception) { }
-        }
-        server.executor = Executors.newCachedThreadPool()
-        server.start()
+        }.apply { isDaemon = true }.start()
         try {
             val relay = NtfyRelay("test")
             val got = CompletableDeferred<Unit>()
-            val job = launch(Dispatchers.IO) { relay.subscribe("http://127.0.0.1:${server.address.port}", "t", "1m") { got.complete(Unit) } }
+            val job = launch(Dispatchers.IO) { relay.subscribe("http://127.0.0.1:${server.localPort}", "t", "1m") { got.complete(Unit) } }
             withTimeout(10_000) { got.await() }
             val started = System.nanoTime()
             withTimeout(5_000) { job.cancelAndJoin() }
@@ -45,7 +46,7 @@ class RelayTest {
             assertTrue("cancel took $ms ms", ms < 3_000)
         } finally {
             release.countDown()
-            server.stop(0)
+            server.close()
         }
     }
 }
