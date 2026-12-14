@@ -5,8 +5,8 @@ class HistoryPage : Page
     readonly MainForm shell;
     readonly FlatButton imagesTab = new("이미지");
     readonly FlatButton textsTab = new("텍스트");
-    readonly InputBox search = new(Theme.Scale(260)) { Placeholder = "텍스트 검색", Margin = new Padding(16, 0, 8, 0) };
-    readonly FlowLayoutPanel grid = new() { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = true, BackColor = Theme.Background, Margin = new Padding(0, 8, 0, 0) };
+    readonly InputBox search = new(Theme.Scale(260)) { Placeholder = "텍스트 검색", Margin = Theme.Pad(16, 0, 8, 0) };
+    readonly FlowLayoutPanel grid = new() { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = true, BackColor = Theme.Background, Margin = Theme.Pad(0, 8, 0, 0) };
     readonly Label empty;
     readonly Label hint;
     HistoryKind kind = HistoryKind.Image;
@@ -62,7 +62,7 @@ class HistoryPage : Page
         if (kind == HistoryKind.Text && search.Text.Trim().Length > 0)
             items = items.Where(i => (i.Text ?? "").Contains(search.Text.Trim(), StringComparison.CurrentCultureIgnoreCase)).ToList();
         empty.Text = items.Count == 0 ? (kind == HistoryKind.Image ? "보관된 이미지가 없습니다." : "보관된 텍스트가 없습니다.") : $"{items.Count}개";
-        foreach (var item in items) grid.Controls.Add(kind == HistoryKind.Image ? new ImageTile(shell, item) : new TextTile(shell, item, Column.ClientSize.Width - 80));
+        foreach (var item in items) grid.Controls.Add(kind == HistoryKind.Image ? new ImageTile(shell, item) : new TextTile(shell, item, Column.ClientSize.Width - Theme.Scale(80)));
         grid.ResumeLayout();
     }
 
@@ -91,8 +91,8 @@ static class TileGlyphs
     const string PinOutline = "\uE718", PinFilled = "\uE840";
     public enum Spot { None, Delete, Pin }
 
-    public static Rectangle Pin(Control tile) => new(tile.Width - 36, tile.Height - 36, 30, 30);
-    public static Rectangle Delete(Control tile) => new(tile.Width - 68, tile.Height - 36, 30, 30);
+    public static Rectangle Pin(Control tile) => new(tile.Width - Theme.Scale(36), tile.Height - Theme.Scale(36), Theme.Scale(30), Theme.Scale(30));
+    public static Rectangle Delete(Control tile) => new(tile.Width - Theme.Scale(68), tile.Height - Theme.Scale(36), Theme.Scale(30), Theme.Scale(30));
 
     public static Spot At(Control tile, Point p) => Pin(tile).Contains(p) ? Spot.Pin : Delete(tile).Contains(p) ? Spot.Delete : Spot.None;
 
@@ -102,7 +102,7 @@ static class TileGlyphs
         {
             if (hover == spot)
             {
-                using var path = Theme.Round(r, 6);
+                using var path = Theme.Round(r, Theme.Scale(6));
                 using var fill = new SolidBrush(Theme.Hover);
                 g.FillPath(fill, path);
             }
@@ -136,14 +136,16 @@ class ImageTile : Control
     {
         this.shell = shell;
         this.item = item;
-        Size = new Size(200, 172);
-        Margin = new Padding(0, 0, 12, 12);
+        Size = Theme.Dim(200, 172);
+        Margin = Theme.Pad(0, 0, 12, 12);
         Cursor = Cursors.Hand;
         DoubleBuffered = true;
-        thumb = Thumbnails.Load(shell.History.ImagePath(item), 360);
+        thumb = Thumbnails.Load(shell.History.ImagePath(item), Theme.Scale(360));
         ContextMenuStrip = HistoryPage.Menu(shell, item);
         AccessibleName = $"이미지, {item.Origin}, {Theme.Ago(item.Time)}";
-        new ToolTip().SetToolTip(this, "클릭해서 복사 · 휴지통으로 삭제 · 핀으로 고정");
+        var tip = new ThemedToolTip();
+        tip.SetToolTip(this, "클릭해서 복사 · 휴지통으로 삭제 · 핀으로 고정");
+        Disposed += (_, _) => tip.Dispose();
     }
 
     TileGlyphs.Spot spot;
@@ -167,14 +169,14 @@ class ImageTile : Control
         g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
         g.Clear(Parent?.BackColor ?? Theme.Background);
         var r = new Rectangle(0, 0, Width - 1, Height - 1);
-        using (var path = Theme.Round(r, 10))
+        using (var path = Theme.Round(r, Theme.Scale(10)))
         using (var fill = new SolidBrush(Theme.Surface))
         using (var pen = new Pen(hover ? Theme.Accent : Theme.Border, hover ? 2 : 1))
         {
             g.FillPath(fill, path);
             g.DrawPath(pen, path);
         }
-        var area = new Rectangle(8, 8, Width - 16, Height - 48);
+        var area = new Rectangle(Theme.Scale(8), Theme.Scale(8), Width - Theme.Scale(16), Height - Theme.Scale(48));
         if (thumb != null)
         {
             double scale = Math.Min((double)area.Width / thumb.Width, (double)area.Height / thumb.Height);
@@ -182,8 +184,8 @@ class ImageTile : Control
             g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
             g.DrawImage(thumb, area.X + (area.Width - w) / 2, area.Y + (area.Height - h) / 2, w, h);
         }
-        TextRenderer.DrawText(g, item.Origin, Theme.Small, new Rectangle(10, Height - 38, Width - 82, 18), Theme.Text, TextFormatFlags.EndEllipsis);
-        TextRenderer.DrawText(g, Theme.Ago(item.Time), Theme.Small, new Rectangle(10, Height - 20, Width - 82, 16), Theme.Muted, TextFormatFlags.EndEllipsis);
+        TextRenderer.DrawText(g, item.Origin, Theme.Small, new Rectangle(Theme.Scale(10), Height - Theme.Scale(38), Width - Theme.Scale(82), Theme.Scale(18)), Theme.Text, TextFormatFlags.EndEllipsis);
+        TextRenderer.DrawText(g, Theme.Ago(item.Time), Theme.Small, new Rectangle(Theme.Scale(10), Height - Theme.Scale(20), Width - Theme.Scale(82), Theme.Scale(16)), Theme.Muted, TextFormatFlags.EndEllipsis);
         TileGlyphs.Draw(g, this, item.Pinned, spot);
     }
 
@@ -203,8 +205,8 @@ class TextTile : Control
         this.item = item;
         string t = (item.Text ?? "").Replace("\r", "");
         preview = t.Length > 300 ? t[..300] + "…" : t;
-        Size = new Size(Math.Max(320, width), 74);
-        Margin = new Padding(0, 0, 0, 8);
+        Size = new Size(Math.Max(Theme.Scale(320), width), Theme.Scale(74));
+        Margin = Theme.Pad(0, 0, 0, 8);
         Cursor = Cursors.Hand;
         DoubleBuffered = true;
         ContextMenuStrip = HistoryPage.Menu(shell, item);
@@ -232,15 +234,15 @@ class TextTile : Control
         g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
         g.Clear(Parent?.BackColor ?? Theme.Background);
         var r = new Rectangle(0, 0, Width - 1, Height - 1);
-        using (var path = Theme.Round(r, 10))
+        using (var path = Theme.Round(r, Theme.Scale(10)))
         using (var fill = new SolidBrush(Theme.Surface))
         using (var pen = new Pen(hover ? Theme.Accent : Theme.Border, hover ? 2 : 1))
         {
             g.FillPath(fill, path);
             g.DrawPath(pen, path);
         }
-        TextRenderer.DrawText(g, preview, Theme.Body, new Rectangle(14, 8, Width - 60, 40), Theme.Text, TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-        TextRenderer.DrawText(g, $"{item.Origin} · {Theme.Ago(item.Time)}", Theme.Small, new Rectangle(14, Height - 24, Width - 92, 18), Theme.Muted, TextFormatFlags.EndEllipsis);
+        TextRenderer.DrawText(g, preview, Theme.Body, new Rectangle(Theme.Scale(14), Theme.Scale(8), Width - Theme.Scale(60), Theme.Scale(40)), Theme.Text, TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        TextRenderer.DrawText(g, $"{item.Origin} · {Theme.Ago(item.Time)}", Theme.Small, new Rectangle(Theme.Scale(14), Height - Theme.Scale(24), Width - Theme.Scale(92), Theme.Scale(18)), Theme.Muted, TextFormatFlags.EndEllipsis);
         TileGlyphs.Draw(g, this, item.Pinned, spot);
     }
 

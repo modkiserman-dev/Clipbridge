@@ -58,8 +58,11 @@ public sealed class MainForm : Form
         Text = "ClipBridge";
         Icon = Theme.AppIcon();
         Font = Theme.Body;
-        ClientSize = new Size(1000, 700);
-        MinimumSize = new Size(760, 520);
+        // Sizes are designed at 100% and scaled to the screen; the window never starts larger than the screen.
+        var area = Screen.FromPoint(Cursor.Position).WorkingArea;
+        MinimumSize = new Size(Math.Min(Theme.Scale(760), area.Width), Math.Min(Theme.Scale(520), area.Height));
+        ClientSize = Theme.Dim(1000, 700);
+        Size = new Size(Math.Min(Width, area.Width * 9 / 10), Math.Min(Height, area.Height * 9 / 10));
         StartPosition = FormStartPosition.CenterScreen;
 
         dark = Theme.Resolve(Settings.ThemeMode);
@@ -99,17 +102,21 @@ public sealed class MainForm : Form
         var content = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Background };
         // Tall enough for the buttons with room above and below; buttons sit on the same center line as the text.
         int bannerHeight = Theme.ControlHeight + Theme.Scale(24);
-        banner = new Panel { Dock = DockStyle.Top, Height = bannerHeight, Visible = false, BackColor = Theme.AccentSoft, Padding = new Padding(20, 0, 12, 0) };
+        banner = new Panel { Dock = DockStyle.Top, Height = bannerHeight, Visible = false, BackColor = Theme.AccentSoft, Padding = Theme.Pad(20, 0, 12, 0) };
         bannerText = new Label { AutoSize = false, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, ForeColor = Theme.Text, Font = Theme.Body };
         bannerButtons = new FlowLayoutPanel { Dock = DockStyle.Right, AutoSize = true, WrapContents = false, BackColor = Theme.AccentSoft, Padding = new Padding(0, (bannerHeight - Theme.ControlHeight) / 2, 0, 0) };
-        sidebarStatus = new Label { Dock = DockStyle.Bottom, Height = 52, Padding = new Padding(22, 0, 8, 0), TextAlign = ContentAlignment.MiddleLeft, Font = Theme.Small, ForeColor = Theme.Muted };
+        sidebarStatus = new Label { Dock = DockStyle.Bottom, Height = Math.Max(Theme.Scale(52), Theme.Small.Height * 2 + Theme.Scale(18)), Padding = Theme.Pad(22, 0, 8, 0), TextAlign = ContentAlignment.MiddleLeft, Font = Theme.Small, ForeColor = Theme.Muted };
 
-        var sidebar = new Panel { Dock = DockStyle.Left, Width = 230, BackColor = Theme.Surface };
+        var sidebar = new Panel { Dock = DockStyle.Left, Width = Theme.Scale(230), BackColor = Theme.Surface };
         sidebar.Paint += (_, e) => { using var pen = new Pen(Theme.Border); e.Graphics.DrawLine(pen, sidebar.Width - 1, 0, sidebar.Width - 1, sidebar.Height); };
-        var nav = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Surface, Padding = new Padding(0, 8, 0, 0) };
-        var brand = new Panel { Dock = DockStyle.Top, Height = 76, BackColor = Theme.Surface };
-        var logo = new PictureBox { Image = Theme.Logo(40), SizeMode = PictureBoxSizeMode.Zoom, Size = new Size(40, 40), Location = new Point(20, 18) };
-        var name = new Label { Text = "ClipBridge", AutoSize = true, Font = new Font("Times New Roman", 19f, FontStyle.Bold), ForeColor = Theme.Text, Location = new Point(68, 22), BackColor = Theme.Surface };
+        var nav = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Surface, Padding = Theme.Pad(0, 8, 0, 0) };
+        var brand = new Panel { Dock = DockStyle.Top, Height = Theme.Scale(76), BackColor = Theme.Surface };
+        var logo = new PictureBox { Image = Theme.Logo(Theme.Scale(40)), SizeMode = PictureBoxSizeMode.Zoom, Size = Theme.Dim(40, 40), Location = Theme.At(20, 18) };
+        var name = new Label { Text = "ClipBridge", AutoSize = true, Font = new Font("Times New Roman", 19f, FontStyle.Bold), ForeColor = Theme.Text, BackColor = Theme.Surface };
+        // The name sits on the logo's center line, and the sidebar is made wide enough for it, whatever the screen's scale.
+        var nameSize = name.PreferredSize;
+        name.Location = new Point(logo.Right + Theme.Scale(8), logo.Top + (logo.Height - nameSize.Height) / 2);
+        brand.Height = Math.Max(brand.Height, logo.Bottom + Theme.Scale(18));
         brand.Controls.Add(logo);
         brand.Controls.Add(name);
         sidebar.Controls.Add(nav);
@@ -123,6 +130,7 @@ public sealed class MainForm : Form
             ("history", Theme.IconHistory, "클립보드 기록", new HistoryPage(this)),
             ("settings", Theme.IconSettings, "설정", new SettingsPage(this)),
         };
+        int sidebarWidth = Math.Max(sidebar.Width, name.Left + nameSize.Width + Theme.Scale(20));
         // Dock=Top stacks in reverse order of addition.
         foreach (var entry in entries.Reverse())
         {
@@ -131,10 +139,12 @@ public sealed class MainForm : Form
             button.Click += (_, _) => Navigate(key);
             nav.Controls.Add(button);
             pages[key] = (button, entry.Page);
+            sidebarWidth = Math.Max(sidebarWidth, button.PreferredWidth);
             entry.Page.Visible = false;
             content.Controls.Add(entry.Page);
         }
 
+        sidebar.Width = sidebarWidth;
         banner.Controls.Add(bannerText);
         banner.Controls.Add(bannerButtons);
         Controls.Add(content);
@@ -183,6 +193,7 @@ public sealed class MainForm : Form
     public void Navigate(string key)
     {
         if (!pages.ContainsKey(key)) return;
+        InfoPopup.CloseAll();
         currentPage = key;
         foreach (var (k, (button, page)) in pages)
         {
@@ -240,18 +251,67 @@ public sealed class MainForm : Form
         Sync.Start();
         if (Settings.CheckUpdates) _ = CheckForUpdates(manual: false);
         FileTransfer.RegisterSendTo();
-        SendQueuedFiles();
+        // Later, not inside startup: showing the window for them must not happen while it is being created.
+        BeginInvoke(SendQueuedFiles);
     }
 
-    /// <summary>Sends files handed over from Explorer's "Send to" menu.</summary>
+    /// <summary>Files handed over from Explorer's "Send to" menu wait on the file sharing page for devices to be chosen.</summary>
     public void SendQueuedFiles()
     {
         var paths = FileTransfer.TakeQueued();
-        if (paths.Count > 0) SendFiles(paths);
+        if (paths.Count > 0) StageFiles(paths);
     }
 
-    /// <summary>Queues files for every connected device. Problems (folders, files that are too big) are shown together.</summary>
-    public void SendFiles(IEnumerable<string> paths)
+    /// <summary>Files chosen for sending, waiting on the file sharing page until devices are chosen and 공유하기 is pressed.</summary>
+    public List<string> StagedFiles { get; } = new();
+    /// <summary>The devices files will be sent to. Kept while the app runs, so sending again goes to the same devices.</summary>
+    public HashSet<string> SelectedDevices { get; } = new();
+    public event Action? StagedChanged;
+
+    /// <summary>Adds files to the waiting list and opens the file sharing page. Problems (folders, files that are too big) are shown together.</summary>
+    public void StageFiles(IEnumerable<string> paths)
+    {
+        var problems = new List<string>();
+        foreach (string path in paths)
+        {
+            try
+            {
+                string full = Path.GetFullPath(FileTransfer.Check(path, Protocol.MaxFileFor(Sync.State.Group.Server)).FullName);
+                if (!StagedFiles.Contains(full, StringComparer.OrdinalIgnoreCase)) StagedFiles.Add(full);
+            }
+            catch (Exception e) { problems.Add(e.Message); }
+        }
+        ShowFromTray();
+        Navigate("files");
+        StagedChanged?.Invoke();
+        if (problems.Count > 0)
+            MessageBox.Show(this, string.Join("\n", problems.Distinct().Take(10)), "추가하지 못한 파일이 있습니다", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+    }
+
+    public void UnstageFile(string path)
+    {
+        if (StagedFiles.Remove(path)) StagedChanged?.Invoke();
+    }
+
+    public void ClearStaged()
+    {
+        StagedFiles.Clear();
+        StagedChanged?.Invoke();
+    }
+
+    /// <summary>Sends the waiting files to the chosen devices and empties the list. The chosen devices stay chosen.</summary>
+    public void ShareStaged()
+    {
+        var to = Sync.State.Members.Select(m => m.Key).Where(SelectedDevices.Contains).ToList();
+        if (StagedFiles.Count == 0 || to.Count == 0) return;
+        var files = StagedFiles.ToList();
+        StagedFiles.Clear();
+        StagedChanged?.Invoke();
+        SendFiles(files, to);
+    }
+
+    /// <summary>Queues files for the given devices (every device when null). Problems (folders, files that are too big) are shown together.</summary>
+    public void SendFiles(IEnumerable<string> paths, IReadOnlyList<string>? to = null)
     {
         var problems = new List<string>();
         int count = 0;
@@ -262,7 +322,7 @@ public sealed class MainForm : Form
                 var (mime, data, name, _) = FileTransfer.Read(path, Protocol.MaxFileFor(Sync.State.Group.Server));
                 if (Sync.State.Members.Count == 0) throw new InvalidOperationException("연결된 기기가 없습니다.");
                 // A large file stays on disk and is sent in parts (DataPath); a small one goes in one piece.
-                Enqueue(new Clip(Guid.NewGuid().ToString(), Sync.State.DeviceId, Sync.State.Name, Crypto.Now, mime, data ?? Array.Empty<byte>(), name, data == null ? Path.GetFullPath(path) : null));
+                Enqueue(new Clip(Guid.NewGuid().ToString(), Sync.State.DeviceId, Sync.State.Name, Crypto.Now, mime, data ?? Array.Empty<byte>(), name, data == null ? Path.GetFullPath(path) : null, to));
                 count++;
             }
             catch (Exception e) { problems.Add(e.Message); }
@@ -273,8 +333,8 @@ public sealed class MainForm : Form
 
     public void ChooseFilesToSend()
     {
-        using var dialog = new OpenFileDialog { Title = "연결된 기기로 보낼 파일", Multiselect = true, Filter = "모든 파일|*.*" };
-        if (dialog.ShowDialog(Visible ? this : null) == DialogResult.OK) SendFiles(dialog.FileNames);
+        using var dialog = new OpenFileDialog { Title = "다른 기기로 보낼 파일", Multiselect = true, Filter = "모든 파일|*.*" };
+        if (dialog.ShowDialog(Visible ? this : null) == DialogResult.OK) StageFiles(dialog.FileNames);
     }
 
     /// <summary>Lets files be dropped anywhere on the window, including controls added later.</summary>
@@ -294,7 +354,7 @@ public sealed class MainForm : Form
 
     void OnDragDrop(object? sender, DragEventArgs e)
     {
-        if (e.Data?.GetData(DataFormats.FileDrop) is string[] files && files.Length > 0) BeginInvoke(() => SendFiles(files));
+        if (e.Data?.GetData(DataFormats.FileDrop) is string[] files && files.Length > 0) BeginInvoke(() => StageFiles(files));
     }
 
     protected override void OnShown(EventArgs e)
@@ -492,8 +552,8 @@ public sealed class MainForm : Form
                 {
                     if (clip.DataPath != null)
                         await Sync.SendFile(clip.DataPath, clip.Mime, clip.FileName!, clip.Id,
-                            new Progress<string>(p => OnUi(() => { if (!cancel!.IsCancellationRequested) SetSendStatus($"파일 보내는 중… {(Settings.HideFiles ? "" : clip.FileName + " ")}({p})" + (waiting > 0 ? $" (대기 {waiting}개)" : "")); })), cancel!.Token);
-                    else await Sync.Send(clip.Mime, clip.Data, default, clip.Id, clip.FileName);
+                            new Progress<string>(p => OnUi(() => { if (!cancel!.IsCancellationRequested) SetSendStatus($"파일 보내는 중… {(Settings.HideFiles ? "" : clip.FileName + " ")}({p})" + (waiting > 0 ? $" (대기 {waiting}개)" : "")); })), cancel!.Token, clip.To);
+                    else await Sync.Send(clip.Mime, clip.Data, default, clip.Id, clip.FileName, clip.To);
                     error = null;
                     break;
                 }
@@ -509,7 +569,8 @@ public sealed class MainForm : Form
             if (cancel != null) { sendCancel = null; OnUi(() => TransferChanged?.Invoke()); }
             Interlocked.Decrement(ref queued);
             if (cancelled) AppPaths.WriteLog("큰 파일 보내기를 취소했습니다.");
-            OnUi(() => SetSendStatus(cancelled ? "파일 보내기를 취소했습니다" + (Settings.HideFiles ? "." : $": {clip.FileName}") : error == null ? $"{DateTime.Now:HH:mm:ss} {kind}을(를) 보냈습니다." : "보내지 못했습니다: " + error.Message));
+            string where = clip.To == null ? "" : $" ({clip.To.Count}대)";
+            OnUi(() => SetSendStatus(cancelled ? "파일 보내기를 취소했습니다" + (Settings.HideFiles ? "." : $": {clip.FileName}") : error == null ? $"{DateTime.Now:HH:mm:ss} {kind}을(를) 보냈습니다{where}." : "보내지 못했습니다: " + error.Message));
         }
     }
 

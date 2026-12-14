@@ -1,6 +1,7 @@
 package io.github.modkiserman.clipbridge
 
 import io.github.modkiserman.clipbridge.core.*
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -38,11 +39,33 @@ class ProtocolTest {
         val m = Message("rotate", from = "a", time = 5, eph = "e", keys = mapOf("b" to "k"), removed = listOf("c"))
         val back = Protocol.decode(Protocol.encode(m, group.encKey, Protocol.MSG_AAD), group.encKey, Protocol.MSG_AAD)
         assertEquals(m, back)
+        val clip = Message("clip", id = "i", from = "a", time = 5, file = "a.pdf", to = listOf("b", "c"))
+        assertEquals(clip, Protocol.decode(Protocol.encode(clip, group.encKey, Protocol.MSG_AAD), group.encKey, Protocol.MSG_AAD))
     }
 
     @Test fun ecdhAgreesBothWays() {
         val a = Crypto.newKey(); val b = Crypto.newKey()
         assertArrayEquals(Crypto.agree(a.private, Crypto.publicText(b)), Crypto.agree(b.private, Crypto.publicText(a)))
+    }
+
+    /** A relay whose live stream opens but never passes anything through, as some mobile networks do. */
+    private class StalledStreamRelay(inner: MemoryRelay) : Relay by inner {
+        override suspend fun subscribe(server: String, topic: String, since: String, onEvent: suspend (RelayEvent) -> Unit) { awaitCancellation() }
+    }
+
+    @Test fun pairingWorksWhenTheLiveStreamStalls() = runBlocking {
+        PairWatch.firstPollMs = 100; PairWatch.pollMs = 200
+        try {
+            val relay = StalledStreamRelay(MemoryRelay())
+            val a = DeviceState(MemoryStore(), "A"); val b = DeviceState(MemoryStore(), "B")
+            val invite = PairInvite(relay, a)
+            invite.start({ r -> runBlocking { invite.approve(r) } }, {})
+            var sas: String? = null
+            val group = withTimeout(15_000) { PairJoin.join(relay, Group.DEFAULT_SERVER, invite.code, b, "android", { sas = it }) }
+            invite.close()
+            assertEquals(a.currentGroup, group)
+            assertNotNull(sas)
+        } finally { PairWatch.firstPollMs = 2_000; PairWatch.pollMs = 6_000 }
     }
 
     @Test fun pairingSendAndRotate() = runBlocking {
@@ -81,6 +104,12 @@ class ProtocolTest {
             val pdf = "%PDF-1.4\n%%EOF".toByteArray()
             syncA.send("application/pdf", pdf, fileName = "보고서.pdf")
             until("file arrives with its name") { synchronized(gotB) { gotB.any { it.fileName == "보고서.pdf" && it.mime == "application/pdf" && it.data.contentEquals(pdf) } } }
+            // A file for one device only: the other device skips it.
+            syncA.send("application/pdf", pdf, fileName = "B에게만.pdf", to = listOf(b.deviceId))
+            syncA.send("text/plain", "모두에게".toByteArray())
+            until("file for B arrives at B") { synchronized(gotB) { gotB.any { it.fileName == "B에게만.pdf" } } }
+            until("later text reaches C") { synchronized(gotC) { gotC.any { it.text() == "모두에게" } } }
+            assertFalse("C skips a file meant for B", synchronized(gotC) { gotC.any { it.fileName == "B에게만.pdf" } })
             syncA.send("text/plain", "되돌아오는 글\r\n".toByteArray())
             until("echo text arrives") { synchronized(gotB) { gotB.any { it.text() == "되돌아오는 글\r\n" } } }
             assertTrue(syncB.justReceived("text/plain", "되돌아오는 글\n".toByteArray()))

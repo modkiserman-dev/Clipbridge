@@ -115,6 +115,8 @@ public sealed record Message
     public int? Parts { get; init; }
     /// <summary>On a "part" message: which part (0-based) its attachment holds.</summary>
     public int? Part { get; init; }
+    /// <summary>On a clip: the device ids it is meant for. Missing means every device in the group.</summary>
+    public List<string>? To { get; init; }
 }
 
 public static class Protocol
@@ -240,12 +242,12 @@ public static class Protocol
     }
 }
 
-/// <summary>Clip content after decryption.</summary>
 /// <summary>
 /// Clipboard content or a file. A large file is not held in memory: <see cref="DataPath"/> names the file on disk
 /// (the file to send, or the received file in a temporary folder) and <see cref="Data"/> is empty.
 /// </summary>
-public sealed record Clip(string Id, string From, string FromName, long Time, string Mime, byte[] Data, string? FileName = null, string? DataPath = null)
+/// <param name="To">The devices to send it to; null means every device in the group.</param>
+public sealed record Clip(string Id, string From, string FromName, long Time, string Mime, byte[] Data, string? FileName = null, string? DataPath = null, IReadOnlyList<string>? To = null)
 {
     public string AsText() => Encoding.UTF8.GetString(Data);
     public bool IsFile => FileName != null;

@@ -39,7 +39,7 @@ Messages that do not decrypt are ignored.
 | `hello` | `from`, `name`, `platform` (`windows`/`android`), `pub`, `time`, optional `ask: true` (others answer with their own `hello`) |
 | `bye` | `from`, `name`, `time` (the app is closing: show it as offline) |
 | `leave` | `from`, `name`, `time` |
-| `clip` | `id` (UUID), `from`, `name`, `time`, `mime` (`text/plain`/`image/png`/`image/jpeg`, or any type for a file), `size`, `sha` (B64 SHA-256 of the raw data), `text` (inline UTF-8 text) **or** `blob: true`, optional `file` (file name: the clip is a file, saved to Downloads/ClipBridge instead of the clipboard), optional `ask: true` |
+| `clip` | `id` (UUID), `from`, `name`, `time`, `mime` (`text/plain`/`image/png`/`image/jpeg`, or any type for a file), `size`, `sha` (B64 SHA-256 of the raw data), `text` (inline UTF-8 text) **or** `blob: true`, optional `file` (file name: the clip is a file, saved to Downloads/ClipBridge instead of the clipboard), optional `ask: true`, optional `to` (list of device ids: only those devices take the clip) |
 | `part` | `id` (the file's clip id), `from`, `time`, `part` (0-based index), `parts` (count); attachment is one part of a large file |
 | `rotate` | `from`, `time`, `eph` (B64 SPKI of an ephemeral P-256 key), `keys` (map device id → `B64(SEAL(HKDF(ECDH(eph, devicePub), "ClipBridge/v1/rotate"), newRoot, "ClipBridge/v1/rotate:" + deviceId))`), `removed` (device ids) |
 
@@ -57,6 +57,9 @@ and `parts` = ceil(size / 8 MiB), with neither `text` nor an attachment. The rec
 checks each part's size, and checks `size` and `sha` of the whole. Parts are written to a temporary file, never held
 whole in memory. Older versions ignore `part` messages and a `clip` with `parts` that they cannot read.
 A device does not deliver back a large file whose `sha` equals one it sent in the last 10 minutes.
+
+A `clip` with `to` is meant only for the listed devices: every other device ignores it before downloading anything
+(attachment or parts). Without `to` a clip is for every device. Versions before 1.1.0 do not know `to` and take every clip.
 
 Receivers ignore their own messages and remember the last ntfy message id to resume with `?since=<id>`.
 A device also ignores, for 10 minutes, a clip whose content equals one it sent itself (another device copied it and
@@ -80,6 +83,12 @@ File names are cleaned the same way on every platform (no folders, no `<>:"/\|?*
 5. User approves on the inviter → `{type:"welcome", nonce, box: B64(SEAL(HKDF(s, "ClipBridge/v1/wrap"), GroupJSON, "ClipBridge/v1/welcome"))}`.
    Declining sends `{type:"reject", nonce}`.
 6. The joiner adopts the group, sends `leave` to its old group and `hello` to the new one.
+
+Both devices read the pair topic in two ways at once until pairing ends: a live stream (`/json?since=…`) and a short
+request every 6 seconds (`/json?poll=1&since=…`, first one after 2 seconds), so an answer still arrives on networks
+that keep a long-lived stream open without passing anything through (seen on mobile data). Both reads ask for
+everything since pairing began plus one minute, as a duration (`since=<seconds>s`, counted on a timer, not the clock),
+so a reconnect never skips an answer; every ntfy message id is handled once.
 
 An attacker who guesses the code still cannot join without the user approving on the inviting device, and a
 man-in-the-middle produces different confirmation numbers on the two screens.

@@ -3,19 +3,19 @@ namespace ClipBridge;
 class HomePage : Page
 {
     readonly MainForm shell;
-    readonly Label dot = new() { Text = "●", AutoSize = true, Font = new Font(Theme.FontName, 14f), Margin = new Padding(0, 0, 4, 0) };
-    readonly Label status = new() { AutoSize = true, Font = Theme.Subtitle, ForeColor = Theme.Text, Margin = new Padding(0, 3, 0, 0) };
+    readonly Label dot = new() { Text = "●", AutoSize = true, Font = new Font(Theme.FontName, 14f), Margin = Theme.Pad(0, 0, 4, 0) };
+    readonly Label status = new() { AutoSize = true, Font = Theme.Subtitle, ForeColor = Theme.Text, Margin = Theme.Pad(0, 3, 0, 0) };
     readonly Label summary;
     readonly Label sendStatus;
-    readonly FlowLayoutPanel deviceTiles = new() { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = true, Margin = new Padding(0, 4, 0, 4), BackColor = Theme.Surface };
+    readonly FlowLayoutPanel deviceTiles = new() { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = true, Margin = Theme.Pad(0, 4, 0, 4), BackColor = Theme.Surface };
     readonly System.Windows.Forms.Timer refresh = new() { Interval = 30_000 };
     readonly Card startCard;
-    readonly PictureBox preview = new() { SizeMode = PictureBoxSizeMode.Zoom, Size = new Size(360, 200), Visible = false, Margin = new Padding(0, 4, 0, 8), BackColor = Theme.Surface };
+    readonly PictureBox preview = new() { SizeMode = PictureBoxSizeMode.Zoom, Size = Theme.Dim(360, 200), Visible = false, Margin = Theme.Pad(0, 4, 0, 8), BackColor = Theme.Surface };
     readonly Label latestText;
     readonly Label latestMeta;
     readonly FlatButton copyLatest = new("다시 복사") { Visible = false };
     readonly RefreshButton reconnect = new() { Margin = Padding.Empty };
-    readonly ToolTip tips = new();
+    readonly ThemedToolTip tips = new();
     readonly Card latestCard;
     HistoryItem? latest;
 
@@ -121,7 +121,7 @@ class HomePage : Page
         copyLatest.Visible = true;
         if (latest.Kind == HistoryKind.Image)
         {
-            preview.Image = Thumbnails.Load(shell.History.ImagePath(latest), 720);
+            preview.Image = Thumbnails.Load(shell.History.ImagePath(latest), Theme.Scale(720));
             preview.Visible = preview.Image != null;
             latestText.Text = "";
             latestText.Visible = false;

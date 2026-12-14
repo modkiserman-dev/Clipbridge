@@ -82,6 +82,23 @@ static class SelfTest
                 Check(await Rejects(() => syncD.Join(Group.DefaultServer, invite.Code, _ => { }, default)) && other.Group != a.Group, "Declined request does not join");
                 Check(await Rejects(() => syncD.Join(Group.DefaultServer, "ZZZZ", _ => { }, new CancellationTokenSource(1500).Token)), "Wrong code does not join");
             }
+            // Pairing still finishes when the live stream passes nothing through, as on some mobile networks.
+            (TimeSpan firstPoll, TimeSpan pollEvery) = (PairWatch.FirstPoll, PairWatch.PollEvery);
+            PairWatch.FirstPoll = TimeSpan.FromMilliseconds(100);
+            PairWatch.PollEvery = TimeSpan.FromMilliseconds(200);
+            try
+            {
+                var stalled = new StalledStreamRelay(new MemoryRelay());
+                using var inviter = new DeviceState(Path.Combine(dir, "e.dat"));
+                using var joiner = new DeviceState(Path.Combine(dir, "f.dat"));
+                await using var invite = new PairInvite(stalled, inviter);
+                invite.Requested += r => { _ = invite.Approve(r, default); };
+                invite.Start();
+                string? sas = null;
+                var joined = await PairJoin.Join(stalled, Group.DefaultServer, invite.Code, joiner, n => sas = n, new CancellationTokenSource(TimeSpan.FromSeconds(15)).Token);
+                Check(joined == inviter.Group && sas != null, "Pairing works when the live stream stalls");
+            }
+            finally { (PairWatch.FirstPoll, PairWatch.PollEvery) = (firstPoll, pollEvery); }
             await Until(() => a.Members.Count == 2 && b.Members.Any(m => m.Key == a.DeviceId), "Devices learn each other's names");
 
             // Text and image delivery.
@@ -116,6 +133,13 @@ static class SelfTest
             Check(Protocol.CleanFileName("..\\..\\Windows\\evil?.exe") == "evil.exe" && Protocol.CleanFileName("...") == "파일", "File names cannot leave the folder");
             Check(await Rejects(() => syncA.Send("application/pdf", pdf, fileName: "a/../b.pdf")), "Unsafe file names are refused");
             Check(await Rejects(() => syncA.Send("application/pdf", new byte[Protocol.MaxData + 1], fileName: "큰 파일.pdf")), "Files over the size limit are refused");
+
+            // A file for chosen devices only: the others skip it without downloading.
+            await syncA.Send(FileTransfer.MimeFor("B에게만.pdf"), pdf, fileName: "B에게만.pdf", to: new[] { b.DeviceId });
+            await syncA.Send("text/plain", Encoding.UTF8.GetBytes("모두에게"));
+            await Until(() => gotB.Any(x => x.Clip.FileName == "B에게만.pdf"), "File for one device reaches that device");
+            await Until(() => gotC.Any(x => x.Clip.AsText() == "모두에게"), "Text after it reaches the other device");
+            Check(!gotC.Any(x => x.Clip.FileName == "B에게만.pdf"), "Other devices skip a file not meant for them");
 
             // Received files list: the shell makes a picture for a received file, on the background thread like the list does.
             {
@@ -227,4 +251,13 @@ static class SelfTest
             try { Directory.Delete(dir, true); } catch { }
         }
     }
+}
+
+/// <summary>A relay whose live stream opens but never passes anything through, as some mobile networks do.</summary>
+sealed class StalledStreamRelay(MemoryRelay inner) : IRelay
+{
+    public Task Publish(string server, string topic, string message, byte[]? attachment, CancellationToken cancellation) => inner.Publish(server, topic, message, attachment, cancellation);
+    public Task Subscribe(string server, string topic, string since, Func<RelayEvent, Task> onEvent, CancellationToken cancellation) => Task.Delay(Timeout.Infinite, cancellation);
+    public Task<IReadOnlyList<RelayEvent>> Poll(string server, string topic, string since, CancellationToken cancellation) => inner.Poll(server, topic, since, cancellation);
+    public Task<byte[]> Download(string server, string url, long max, CancellationToken cancellation) => inner.Download(server, url, max, cancellation);
 }

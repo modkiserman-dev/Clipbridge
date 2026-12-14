@@ -118,6 +118,14 @@ static class Theme
         return (int)Math.Round(px * dpi.Value);
     }
 
+    /// <summary>Margins or padding designed at 100%, scaled to the screen.</summary>
+    public static Padding Pad(int all) => new(Scale(all));
+    public static Padding Pad(int left, int top, int right, int bottom) => new(Scale(left), Scale(top), Scale(right), Scale(bottom));
+    /// <summary>A size designed at 100%, scaled to the screen.</summary>
+    public static Size Dim(int width, int height) => new(Scale(width), Scale(height));
+    /// <summary>A position designed at 100%, scaled to the screen.</summary>
+    public static Point At(int x, int y) => new(Scale(x), Scale(y));
+
     static int controlHeight;
     /// <summary>The height of a standard button, so text boxes and sliders line up with buttons.</summary>
     public static int ControlHeight
@@ -202,7 +210,7 @@ class Card : Panel
     {
         DoubleBuffered = true;
         BackColor = Theme.Surface;
-        Padding = new Padding(24, 20, 24, 20);
+        Padding = Theme.Pad(24, 20, 24, 20);
         ResizeRedraw = true;
     }
 
@@ -230,7 +238,7 @@ class Card : Panel
         e.Graphics.Clear(Parent?.BackColor ?? Theme.Background);
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
         var r = new Rectangle(0, 0, Width - 1, Height - 1);
-        using var path = Theme.Round(r, 10);
+        using var path = Theme.Round(r, Theme.Scale(10));
         using var fill = new SolidBrush(BackColor);
         using var pen = new Pen(Theme.Border);
         e.Graphics.FillPath(fill, path);
@@ -269,11 +277,11 @@ class Segmented : FlowLayoutPanel
         AutoSizeMode = AutoSizeMode.GrowAndShrink;
         WrapContents = false;
         BackColor = Theme.Surface;
-        Margin = new Padding(0, 4, 0, 4);
+        Margin = Theme.Pad(0, 4, 0, 4);
         for (int i = 0; i < labels.Length; i++)
         {
             int index = i;
-            var b = new FlatButton(labels[i]) { MinimumSize = new Size(120, 0), Margin = new Padding(0, 0, 8, 0) };
+            var b = new FlatButton(labels[i]) { MinimumSize = Theme.Dim(120, 0), Margin = Theme.Pad(0, 0, 8, 0) };
             b.Click += (_, _) => { if (Selected == index) return; Select(index); Changed?.Invoke(index); };
             buttons.Add(b);
             Controls.Add(b);
@@ -305,7 +313,7 @@ class InputBox : Panel
         DoubleBuffered = true;
         ResizeRedraw = true;
         BackColor = Theme.Surface;
-        Margin = new Padding(0, 0, 8, 0);
+        Margin = Theme.Pad(0, 0, 8, 0);
         Box = new TextBox { BorderStyle = BorderStyle.None, TextAlign = align, Font = font ?? Theme.Body, BackColor = Theme.Background, ForeColor = Theme.Text };
         Controls.Add(Box);
         Size = new Size(width, Theme.ControlHeight);
@@ -446,31 +454,103 @@ class FlatSlider : Control
     }
 }
 
-/// <summary>A connected device shown like an app icon: green when online, red when not, name underneath.</summary>
+/// <summary>
+/// A connected device shown like an app icon: green when online, red when not, name underneath.
+/// When selectable (choosing where to send files), a click toggles it and a selected tile gets an accent border,
+/// a tinted background and a check mark.
+/// </summary>
 class DeviceTile : Control
 {
     readonly string icon;
     readonly bool online;
+    readonly bool selectable;
+    readonly ThemedToolTip tip = new();
+    bool selected, hover;
+    public string DeviceId { get; }
+    public event Action? SelectedChanged;
 
-    public DeviceTile(string name, bool windows, bool online, string detail)
+    public bool Selected
+    {
+        get => selected;
+        set
+        {
+            if (selected == value) return;
+            selected = value;
+            AccessibleDescription = selected ? "선택됨" : null;
+            Invalidate();
+            SelectedChanged?.Invoke();
+        }
+    }
+
+    public DeviceTile(string name, bool windows, bool online, string detail, string deviceId = "", bool selectable = false)
     {
         Text = name;
+        DeviceId = deviceId;
         icon = windows ? Theme.IconLaptop : Theme.IconPhone;
         this.online = online;
-        Size = new Size(96, 86);
-        Margin = new Padding(0, 4, 8, 0);
-        DoubleBuffered = true;
+        this.selectable = selectable;
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        Size = Theme.Dim(104, 92);
+        Margin = Theme.Pad(0, 4, 8, 4);
         AccessibleName = $"{name}, {(online ? "연결됨" : "연결 끊김")}";
-        new ToolTip().SetToolTip(this, $"{name}\n{(online ? "연결됨" : "연결 끊김")} · {detail}");
+        tip.SetToolTip(this, $"{name}\n{(online ? "연결됨" : "연결 끊김")} · {detail}" + (selectable ? "\n눌러서 선택하거나 선택을 해제합니다." : ""));
+        if (selectable)
+        {
+            Cursor = Cursors.Hand;
+            TabStop = true;
+            AccessibleRole = AccessibleRole.CheckButton;
+        }
     }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) tip.Dispose();
+        base.Dispose(disposing);
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+    protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+    protected override void OnMouseClick(MouseEventArgs e) { if (selectable && e.Button == MouseButtons.Left) Selected = !Selected; base.OnMouseClick(e); }
+    protected override void OnKeyDown(KeyEventArgs e) { if (selectable && e.KeyCode is Keys.Space or Keys.Enter) Selected = !Selected; base.OnKeyDown(e); }
 
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
-        g.Clear(Parent?.BackColor ?? Theme.Surface);
+        var behind = Theme.SolidBackColor(Parent);
+        g.Clear(behind);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        int inset = Theme.Scale(2);
+        var box = new Rectangle(inset, inset, Width - 1 - inset * 2, Height - 1 - inset * 2);
+        if (selectable && (selected || hover))
+        {
+            using var path = Theme.Round(box, Theme.Scale(10));
+            using var fill = new SolidBrush(selected ? Theme.AccentSoft : Theme.Hover);
+            g.FillPath(fill, path);
+            if (selected) { using var pen = new Pen(Theme.Accent, Math.Max(2, Theme.Scale(2))); g.DrawPath(pen, path); }
+        }
+        if (selectable && Focused && ShowFocusCues && !selected)
+        {
+            using var path = Theme.Round(box, Theme.Scale(10));
+            using var pen = new Pen(Theme.Accent, 1f) { DashStyle = DashStyle.Dot };
+            g.DrawPath(pen, path);
+        }
         using var big = new Font(Theme.Icons.FontFamily, 26f);
-        TextRenderer.DrawText(g, icon, big, new Rectangle(0, 2, Width, 50), online ? Theme.Online : Theme.Danger, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
-        TextRenderer.DrawText(g, Text, Theme.Small, new Rectangle(2, 56, Width - 4, 22), Theme.Text, TextFormatFlags.HorizontalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+        int iconBottom = Theme.Scale(58);
+        TextRenderer.DrawText(g, icon, big, new Rectangle(0, Theme.Scale(6), Width, iconBottom - Theme.Scale(6)), online ? Theme.Online : Theme.Danger, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+        TextRenderer.DrawText(g, Text, selected ? Theme.Bold : Theme.Small, new Rectangle(Theme.Scale(6), iconBottom, Width - Theme.Scale(12), Height - iconBottom - Theme.Scale(6)), selected ? Theme.Accent : Theme.Text,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+        if (selectable && selected)
+        {
+            // A check mark badge in the top-right corner, so the choice is visible at a glance.
+            int d = Theme.Scale(20), m = Theme.Scale(7);
+            var badge = new Rectangle(Width - d - m, m, d, d);
+            using var fill = new SolidBrush(Theme.Accent);
+            g.FillEllipse(fill, badge);
+            using var check = new Font(Theme.Icons.FontFamily, 8f, FontStyle.Bold);
+            TextRenderer.DrawText(g, "\uE73E", check, badge, Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+        }
     }
 }
 
@@ -484,8 +564,8 @@ class FlatButton : Button
         AutoSizeMode = AutoSizeMode.GrowAndShrink;
         FlatStyle = FlatStyle.Flat;
         Font = primary ? Theme.Bold : Theme.Body;
-        Padding = new Padding(12, 5, 12, 5);
-        Margin = new Padding(0, 0, 8, 0);
+        Padding = Theme.Pad(12, 5, 12, 5);
+        Margin = Theme.Pad(0, 0, 8, 0);
         Cursor = Cursors.Hand;
         UseVisualStyleBackColor = false;
         if (primary)
@@ -562,11 +642,15 @@ class NavButton : Control
     public string Icon { get; }
     public bool Selected { get => selected; set { selected = value; Invalidate(); } }
 
+    /// <summary>Where the label starts; the sidebar is made wide enough for the longest label.</summary>
+    public static int TextLeft => Theme.Scale(56);
+    public int PreferredWidth => TextLeft + TextRenderer.MeasureText(Text, Theme.Bold).Width + Theme.Scale(20);
+
     public NavButton(string icon, string text)
     {
         Icon = icon;
         Text = text;
-        Height = 42;
+        Height = Theme.Scale(42);
         Dock = DockStyle.Top;
         Cursor = Cursors.Hand;
         DoubleBuffered = true;
@@ -585,21 +669,22 @@ class NavButton : Control
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.Clear(Parent?.BackColor ?? Theme.Surface);
-        var r = new Rectangle(8, 3, Width - 16, Height - 6);
+        int edge = Theme.Scale(8);
+        var r = new Rectangle(edge, Theme.Scale(3), Width - edge * 2, Height - Theme.Scale(6));
         if (selected || hover)
         {
-            using var path = Theme.Round(r, 8);
+            using var path = Theme.Round(r, Theme.Scale(8));
             using var fill = new SolidBrush(selected ? Theme.AccentSoft : Theme.Hover);
             g.FillPath(fill, path);
         }
         if (selected)
         {
             using var bar = new SolidBrush(Theme.Accent);
-            g.FillRectangle(bar, 8, r.Y + 10, 3, r.Height - 20);
+            g.FillRectangle(bar, edge, r.Y + Theme.Scale(10), Math.Max(2, Theme.Scale(3)), r.Height - Theme.Scale(20));
         }
         var color = selected ? Theme.Accent : Theme.Text;
-        TextRenderer.DrawText(g, Icon, Theme.Icons, new Rectangle(22, 0, 28, Height), color, TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter);
-        TextRenderer.DrawText(g, Text, selected ? Theme.Bold : Theme.Body, new Rectangle(56, 0, Width - 60, Height), color, TextFormatFlags.VerticalCenter | TextFormatFlags.Left);
+        TextRenderer.DrawText(g, Icon, Theme.Icons, new Rectangle(Theme.Scale(22), 0, Theme.Scale(28), Height), color, TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter);
+        TextRenderer.DrawText(g, Text, selected ? Theme.Bold : Theme.Body, new Rectangle(TextLeft, 0, Width - TextLeft - Theme.Scale(4), Height), color, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
         if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(g, r);
     }
 }

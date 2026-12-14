@@ -61,6 +61,8 @@ data class Message(
     val parts: Int? = null,
     /** On a "part" message: which part (0-based) its attachment holds. */
     val part: Int? = null,
+    /** On a clip: the device ids it is meant for. Missing means every device in the group. */
+    val to: List<String>? = null,
 ) {
     fun toJson(): JSONObject {
         val o = JSONObject().put("type", type)
@@ -84,6 +86,7 @@ data class Message(
         file?.let { o.put("file", it) }
         parts?.let { o.put("parts", it) }
         part?.let { o.put("part", it) }
+        to?.let { r -> o.put("to", JSONArray().also { a -> r.forEach { a.put(it) } }) }
         return o
     }
 
@@ -103,6 +106,7 @@ data class Message(
             file = o.str("file"),
             parts = if (o.has("parts") && !o.isNull("parts")) o.getInt("parts") else null,
             part = if (o.has("part") && !o.isNull("part")) o.getInt("part") else null,
+            to = o.optJSONArray("to")?.let { a -> (0 until a.length()).map { a.getString(it) } },
         )
     }
 }
