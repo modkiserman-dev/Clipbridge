@@ -396,8 +396,8 @@ class Sync(private val relay: Relay, val state: DeviceState, private val platfor
     fun invite() = PairInvite(relay, state)
 
     /** Joins another device's group using its code. */
-    suspend fun join(server: String, code: String, showSas: (String) -> Unit) {
-        val group = PairJoin.join(relay, server, code, state, platform, showSas)
+    suspend fun join(server: String, code: String, onTrouble: (String) -> Unit = {}, showSas: (String) -> Unit) {
+        val group = PairJoin.join(relay, server, code, state, platform, showSas, onTrouble)
         leaveCurrent()
         state.setGroup(group, keepMembers = false)
         resubscribe()

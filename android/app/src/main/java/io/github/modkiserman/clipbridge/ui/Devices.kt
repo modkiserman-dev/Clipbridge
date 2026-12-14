@@ -172,7 +172,9 @@ fun JoinDialog(app: App, toast: (String) -> Unit, close: () -> Unit) {
                 job = scope.launch {
                     try {
                         // Always the relay server chosen in Settings → Advanced.
-                        app.sync.join(app.state.currentGroup.server, code) { n -> scope.launch { sas = n } }
+                        app.sync.join(app.state.currentGroup.server, code, onTrouble = { t -> scope.launch { if (sas == null) message = t } }) { n ->
+                            scope.launch { sas = n; message = "상대 기기에서 ‘허용’을 누르기를 기다리는 중…" }
+                        }
                         toast("연결되었습니다.")
                         close()
                     } catch (e: kotlinx.coroutines.CancellationException) {

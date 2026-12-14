@@ -1,6 +1,7 @@
 package io.github.modkiserman.clipbridge
 
 import io.github.modkiserman.clipbridge.core.*
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -43,6 +44,26 @@ class ProtocolTest {
     @Test fun ecdhAgreesBothWays() {
         val a = Crypto.newKey(); val b = Crypto.newKey()
         assertArrayEquals(Crypto.agree(a.private, Crypto.publicText(b)), Crypto.agree(b.private, Crypto.publicText(a)))
+    }
+
+    /** A relay whose live stream opens but never passes anything through, as some mobile networks do. */
+    private class StalledStreamRelay(inner: MemoryRelay) : Relay by inner {
+        override suspend fun subscribe(server: String, topic: String, since: String, onEvent: suspend (RelayEvent) -> Unit) { awaitCancellation() }
+    }
+
+    @Test fun pairingWorksWhenTheLiveStreamStalls() = runBlocking {
+        PairWatch.firstPollMs = 100; PairWatch.pollMs = 200
+        try {
+            val relay = StalledStreamRelay(MemoryRelay())
+            val a = DeviceState(MemoryStore(), "A"); val b = DeviceState(MemoryStore(), "B")
+            val invite = PairInvite(relay, a)
+            invite.start({ r -> runBlocking { invite.approve(r) } }, {})
+            var sas: String? = null
+            val group = withTimeout(15_000) { PairJoin.join(relay, Group.DEFAULT_SERVER, invite.code, b, "android", { sas = it }) }
+            invite.close()
+            assertEquals(a.currentGroup, group)
+            assertNotNull(sas)
+        } finally { PairWatch.firstPollMs = 2_000; PairWatch.pollMs = 6_000 }
     }
 
     @Test fun pairingSendAndRotate() = runBlocking {

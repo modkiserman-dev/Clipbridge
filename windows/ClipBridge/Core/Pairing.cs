@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -44,6 +45,67 @@ public static class PairCode
     public static string Sas(byte[] shared) => (BinaryPrimitives.ReadUInt32BigEndian(Crypto.Hkdf(shared, "ClipBridge/v1/sas").AsSpan(0, 4)) % 10000).ToString("D4");
 }
 
+/// <summary>
+/// Reads a pairing topic in two ways at once: a live stream, and a short request every few seconds.
+/// Some networks (mobile data in particular) can leave a long-lived stream open without passing anything through;
+/// the short requests still get the answer across. Every message is handed to the handler once, one at a time;
+/// a message whose handling throws is offered again by the next read.
+/// </summary>
+public static class PairWatch
+{
+    /// <summary>Wait before the first short read, then between reads. ntfy.sh refills a visitor's request budget at one per 5 seconds.</summary>
+    public static TimeSpan FirstPoll = TimeSpan.FromSeconds(2), PollEvery = TimeSpan.FromSeconds(6);
+
+    public static async Task Listen(IRelay relay, string server, string topic, Func<RelayEvent, Task> onEvent, Action<Exception>? onError, CancellationToken cancellation)
+    {
+        var started = Stopwatch.StartNew();
+        // Everything since pairing began, plus a minute. Counted on a timer rather than the clock, so a wrong
+        // clock does not matter, and a connection that comes back late still reads the answers it missed.
+        string Since() => $"{(long)started.Elapsed.TotalSeconds + 60}s";
+        using var gate = new SemaphoreSlim(1, 1);
+        var done = new HashSet<string>();
+
+        async Task Take(RelayEvent ev)
+        {
+            await gate.WaitAsync(cancellation);
+            try
+            {
+                if (done.Contains(ev.Id)) return;
+                await onEvent(ev);
+                done.Add(ev.Id);
+            }
+            finally { gate.Release(); }
+        }
+
+        async Task Stream()
+        {
+            while (!cancellation.IsCancellationRequested)
+            {
+                try { await relay.Subscribe(server, topic, Since(), Take, cancellation); }
+                catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { return; }
+                catch (OperationCanceledException) { } // The stream went silent: open it again.
+                catch (Exception e) { onError?.Invoke(e); }
+                try { await Task.Delay(2000, cancellation); } catch (OperationCanceledException) { return; }
+            }
+        }
+
+        async Task Poll()
+        {
+            try { await Task.Delay(FirstPoll, cancellation); } catch (OperationCanceledException) { return; }
+            while (!cancellation.IsCancellationRequested)
+            {
+                try { foreach (var ev in await relay.Poll(server, topic, Since(), cancellation)) await Take(ev); }
+                catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { return; }
+                catch (OperationCanceledException) { }
+                catch (Exception e) { onError?.Invoke(e); }
+                try { await Task.Delay(PollEvery, cancellation); } catch (OperationCanceledException) { return; }
+            }
+        }
+
+        await Task.WhenAll(Stream(), Poll());
+    }
+}
+
 /// <summary>Inviting side: shows a code, receives join requests and sends the group secret once the user approves.</summary>
 public sealed class PairInvite : IAsyncDisposable
 {
@@ -71,41 +133,26 @@ public sealed class PairInvite : IAsyncDisposable
     public void Start()
     {
         stop.CancelAfter(Expires - DateTime.UtcNow);
-        loop = Task.Run(async () =>
+        loop = Task.Run(() => PairWatch.Listen(relay, server, topic, async ev =>
         {
-            string since = "1m";
-            while (!stop.IsCancellationRequested)
+            Message m;
+            try { m = Protocol.Decode(ev.Message, key, Protocol.PairAad); } catch { return; }
+            if (m.Type != "join" || m.Nonce == null || m.Pub == null || m.From == null || !handled.Add(m.Nonce)) return;
+            using var mine = Crypto.NewKey();
+            byte[] shared = Crypto.Agree(mine, m.Pub);
+            try
             {
-                try
-                {
-                    await relay.Subscribe(server, topic, since, async ev =>
-                    {
-                        Message m;
-                        try { m = Protocol.Decode(ev.Message, key, Protocol.PairAad); } catch { since = ev.Id; return; }
-                        if (m.Type != "join" || m.Nonce == null || m.Pub == null || m.From == null || !handled.Add(m.Nonce)) { since = ev.Id; return; }
-                        using var mine = Crypto.NewKey();
-                        byte[] shared = Crypto.Agree(mine, m.Pub);
-                        try
-                        {
-                            await relay.Publish(server, topic, Protocol.Encode(new Message { Type = "offer", Nonce = m.Nonce, Pub = Crypto.Public(mine) }, key, Protocol.PairAad), null, stop.Token);
-                            Requested?.Invoke(new JoinRequest(m.Nonce, m.From, Crypto.CleanName(m.Name, "새 기기"), m.Platform ?? "", PairCode.Sas(shared), Crypto.Hkdf(shared, "ClipBridge/v1/wrap")));
-                            since = ev.Id;
-                        }
-                        catch
-                        {
-                            // The answer did not go out: forget this request and do not move past it,
-                            // so it is read and answered again once the connection comes back.
-                            handled.Remove(m.Nonce);
-                            throw;
-                        }
-                        finally { CryptographicOperations.ZeroMemory(shared); }
-                    }, stop.Token);
-                }
-                catch (OperationCanceledException) when (stop.IsCancellationRequested) { return; }
-                catch (Exception e) { Failed?.Invoke(e.Message); }
-                try { await Task.Delay(2000, stop.Token); } catch { return; }
+                await relay.Publish(server, topic, Protocol.Encode(new Message { Type = "offer", Nonce = m.Nonce, Pub = Crypto.Public(mine) }, key, Protocol.PairAad), null, stop.Token);
+                Requested?.Invoke(new JoinRequest(m.Nonce, m.From, Crypto.CleanName(m.Name, "새 기기"), m.Platform ?? "", PairCode.Sas(shared), Crypto.Hkdf(shared, "ClipBridge/v1/wrap")));
             }
-        });
+            catch
+            {
+                // The answer did not go out: forget this request, so it is read and answered again on the next read.
+                handled.Remove(m.Nonce);
+                throw;
+            }
+            finally { CryptographicOperations.ZeroMemory(shared); }
+        }, e => Failed?.Invoke(e.Message), stop.Token));
     }
 
     public async Task Approve(JoinRequest request, CancellationToken cancellation)
@@ -140,45 +187,32 @@ public static class PairJoin
         timeout.CancelAfter(TimeSpan.FromMinutes(10));
         var result = new TaskCompletionSource<Group>(TaskCreationOptions.RunContinuationsAsynchronously);
         byte[]? wrap = null;
-        string since = "1m";
 
-        var listening = Task.Run(async () =>
+        var listening = Task.Run(() => PairWatch.Listen(relay, server, topic, ev =>
         {
-            while (!timeout.IsCancellationRequested && !result.Task.IsCompleted)
+            Message m;
+            try { m = Protocol.Decode(ev.Message, key, Protocol.PairAad); } catch { return Task.CompletedTask; }
+            if (m.Nonce != nonce) return Task.CompletedTask;
+            if (m.Type == "offer" && m.Pub != null && wrap == null)
+            {
+                byte[] shared = Crypto.Agree(mine, m.Pub);
+                wrap = Crypto.Hkdf(shared, "ClipBridge/v1/wrap");
+                showSas(PairCode.Sas(shared));
+                CryptographicOperations.ZeroMemory(shared);
+            }
+            else if (m.Type == "welcome" && m.Box != null && wrap != null)
             {
                 try
                 {
-                    await relay.Subscribe(server, topic, since, ev =>
-                    {
-                        since = ev.Id;
-                        Message m;
-                        try { m = Protocol.Decode(ev.Message, key, Protocol.PairAad); } catch { return Task.CompletedTask; }
-                        if (m.Nonce != nonce) return Task.CompletedTask;
-                        if (m.Type == "offer" && m.Pub != null && wrap == null)
-                        {
-                            byte[] shared = Crypto.Agree(mine, m.Pub);
-                            wrap = Crypto.Hkdf(shared, "ClipBridge/v1/wrap");
-                            showSas(PairCode.Sas(shared));
-                            CryptographicOperations.ZeroMemory(shared);
-                        }
-                        else if (m.Type == "welcome" && m.Box != null && wrap != null)
-                        {
-                            try
-                            {
-                                var group = JsonSerializer.Deserialize<Group>(Crypto.Open(wrap, Crypto.FromB64(m.Box), "ClipBridge/v1/welcome"), Protocol.Json) ?? throw new InvalidDataException();
-                                group.Validate();
-                                result.TrySetResult(group);
-                            }
-                            catch (Exception e) { result.TrySetException(new InvalidDataException("연결 정보를 해독하지 못했습니다.", e)); }
-                        }
-                        else if (m.Type == "reject") result.TrySetException(new UnauthorizedAccessException("상대 기기에서 연결을 거절했습니다."));
-                        return Task.CompletedTask;
-                    }, timeout.Token);
+                    var group = JsonSerializer.Deserialize<Group>(Crypto.Open(wrap, Crypto.FromB64(m.Box), "ClipBridge/v1/welcome"), Protocol.Json) ?? throw new InvalidDataException();
+                    group.Validate();
+                    result.TrySetResult(group);
                 }
-                catch (OperationCanceledException) { return; }
-                catch { await Task.Delay(1000); }
+                catch (Exception e) { result.TrySetException(new InvalidDataException("연결 정보를 해독하지 못했습니다.", e)); }
             }
-        });
+            else if (m.Type == "reject") result.TrySetException(new UnauthorizedAccessException("상대 기기에서 연결을 거절했습니다."));
+            return Task.CompletedTask;
+        }, null, timeout.Token));
 
         await Task.Delay(300, timeout.Token); // Let the subscription open before the request goes out.
         await relay.Publish(server, topic, Protocol.Encode(new Message

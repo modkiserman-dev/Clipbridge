@@ -81,5 +81,11 @@ File names are cleaned the same way on every platform (no folders, no `<>:"/\|?*
    Declining sends `{type:"reject", nonce}`.
 6. The joiner adopts the group, sends `leave` to its old group and `hello` to the new one.
 
+Both devices read the pair topic in two ways at once until pairing ends: a live stream (`/json?since=…`) and a short
+request every 6 seconds (`/json?poll=1&since=…`, first one after 2 seconds), so an answer still arrives on networks
+that keep a long-lived stream open without passing anything through (seen on mobile data). Both reads ask for
+everything since pairing began plus one minute, as a duration (`since=<seconds>s`, counted on a timer, not the clock),
+so a reconnect never skips an answer; every ntfy message id is handled once.
+
 An attacker who guesses the code still cannot join without the user approving on the inviting device, and a
 man-in-the-middle produces different confirmation numbers on the two screens.
