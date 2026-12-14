@@ -210,6 +210,8 @@ public sealed class Sync : IAsyncDisposable
                     State.SeeMember(m.From, m.Name ?? "", null, null, m.Time);
                     // The sender asks when it has not heard from some devices lately: answer so it shows this one as online.
                     if (m.Ask == true && m.Time > Crypto.Now - 600_000) await SendHello(cancellation);
+                    // A file sent only to some devices: the others skip it without downloading anything.
+                    if (m.To != null && !m.To.Contains(State.DeviceId)) break;
                     var clip = await ReadClip(group, m, ev, cancellation);
                     if (clip == null) break;
                     string key = clip.DataPath != null ? "f:" + m.Sha : Protocol.EchoKey(clip.Mime, clip.Data, clip.FileName);
@@ -331,7 +333,7 @@ public sealed class Sync : IAsyncDisposable
     /// Sends a file larger than <see cref="Protocol.MaxData"/> straight from disk: each part is read, encrypted and
     /// uploaded on its own, then a clip message names the parts. Older versions ignore both.
     /// </summary>
-    public async Task SendFile(string path, string mime, string fileName, string id, IProgress<string>? progress = null, CancellationToken cancellation = default)
+    public async Task SendFile(string path, string mime, string fileName, string id, IProgress<string>? progress = null, CancellationToken cancellation = default, IReadOnlyList<string>? to = null)
     {
         var g = State.Group;
         var info = new FileInfo(path);
@@ -363,7 +365,7 @@ public sealed class Sync : IAsyncDisposable
         var m = new Message
         {
             Type = "clip", Id = id, From = State.DeviceId, Name = State.Name, Time = Crypto.Now, Mime = mime, Size = info.Length, Sha = hash,
-            File = fileName, Parts = count, Ask = ask ? true : null,
+            File = fileName, Parts = count, Ask = ask ? true : null, To = to?.ToList(),
         };
         await relay.Publish(g.Server, g.Topic, Protocol.Encode(m, g.EncKey, Protocol.MsgAad), null, linked.Token);
         AppPaths.WriteLog($"보냄: 큰 파일 {mime} {info.Length / 1048576.0:0.0} MB ({count}조각), 올리기 {watch.ElapsedMilliseconds / 1000.0:0.0}초");
@@ -411,8 +413,8 @@ public sealed class Sync : IAsyncDisposable
         return relay.Publish(g.Server, g.Topic, Protocol.Encode(m, g.EncKey, Protocol.MsgAad), null, cancellation);
     }
 
-    /// <summary>Encrypts and sends a clip to every device in the group.</summary>
-    public async Task<Clip> Send(string mime, byte[] data, CancellationToken cancellation = default, string? id = null, string? fileName = null)
+    /// <summary>Encrypts and sends a clip to every device in the group, or only to the devices in <paramref name="to"/>.</summary>
+    public async Task<Clip> Send(string mime, byte[] data, CancellationToken cancellation = default, string? id = null, string? fileName = null, IReadOnlyList<string>? to = null)
     {
         Protocol.ValidateContent(mime, data, fileName);
         var g = State.Group;
@@ -422,7 +424,7 @@ public sealed class Sync : IAsyncDisposable
         var m = new Message
         {
             Type = "clip", Id = id, From = State.DeviceId, Name = State.Name, Time = Crypto.Now, Mime = mime, Size = data.Length, Sha = Crypto.Sha(data),
-            Text = inline ? Encoding.UTF8.GetString(data) : null, Blob = inline ? null : true, Ask = ask ? true : null, File = fileName,
+            Text = inline ? Encoding.UTF8.GetString(data) : null, Blob = inline ? null : true, Ask = ask ? true : null, File = fileName, To = to?.ToList(),
         };
         byte[]? blob = inline ? null : Crypto.Seal(g.EncKey, data, Protocol.BlobAad(id));
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellation, lifetime.Token);
@@ -431,7 +433,7 @@ public sealed class Sync : IAsyncDisposable
         AppPaths.WriteLog($"보냄: {(fileName != null ? "파일 " : "")}{mime} {(blob?.Length ?? data.Length) / 1024} KB, 올리기 {watch.ElapsedMilliseconds} ms");
         Remember(sentKeys, Protocol.EchoKey(mime, data, fileName));
         if (ask) ExpectAnswers();
-        return new Clip(id, State.DeviceId, State.Name, m.Time, mime, data, fileName);
+        return new Clip(id, State.DeviceId, State.Name, m.Time, mime, data, fileName, To: to);
     }
 
     public PairInvite Invite() => new(relay, State);

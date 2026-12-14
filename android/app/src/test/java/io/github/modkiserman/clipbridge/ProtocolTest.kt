@@ -38,6 +38,8 @@ class ProtocolTest {
         val m = Message("rotate", from = "a", time = 5, eph = "e", keys = mapOf("b" to "k"), removed = listOf("c"))
         val back = Protocol.decode(Protocol.encode(m, group.encKey, Protocol.MSG_AAD), group.encKey, Protocol.MSG_AAD)
         assertEquals(m, back)
+        val clip = Message("clip", id = "i", from = "a", time = 5, file = "a.pdf", to = listOf("b", "c"))
+        assertEquals(clip, Protocol.decode(Protocol.encode(clip, group.encKey, Protocol.MSG_AAD), group.encKey, Protocol.MSG_AAD))
     }
 
     @Test fun ecdhAgreesBothWays() {
@@ -81,6 +83,12 @@ class ProtocolTest {
             val pdf = "%PDF-1.4\n%%EOF".toByteArray()
             syncA.send("application/pdf", pdf, fileName = "보고서.pdf")
             until("file arrives with its name") { synchronized(gotB) { gotB.any { it.fileName == "보고서.pdf" && it.mime == "application/pdf" && it.data.contentEquals(pdf) } } }
+            // A file for one device only: the other device skips it.
+            syncA.send("application/pdf", pdf, fileName = "B에게만.pdf", to = listOf(b.deviceId))
+            syncA.send("text/plain", "모두에게".toByteArray())
+            until("file for B arrives at B") { synchronized(gotB) { gotB.any { it.fileName == "B에게만.pdf" } } }
+            until("later text reaches C") { synchronized(gotC) { gotC.any { it.text() == "모두에게" } } }
+            assertFalse("C skips a file meant for B", synchronized(gotC) { gotC.any { it.fileName == "B에게만.pdf" } })
             syncA.send("text/plain", "되돌아오는 글\r\n".toByteArray())
             until("echo text arrives") { synchronized(gotB) { gotB.any { it.text() == "되돌아오는 글\r\n" } } }
             assertTrue(syncB.justReceived("text/plain", "되돌아오는 글\n".toByteArray()))

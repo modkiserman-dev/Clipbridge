@@ -117,6 +117,13 @@ static class SelfTest
             Check(await Rejects(() => syncA.Send("application/pdf", pdf, fileName: "a/../b.pdf")), "Unsafe file names are refused");
             Check(await Rejects(() => syncA.Send("application/pdf", new byte[Protocol.MaxData + 1], fileName: "큰 파일.pdf")), "Files over the size limit are refused");
 
+            // A file for chosen devices only: the others skip it without downloading.
+            await syncA.Send(FileTransfer.MimeFor("B에게만.pdf"), pdf, fileName: "B에게만.pdf", to: new[] { b.DeviceId });
+            await syncA.Send("text/plain", Encoding.UTF8.GetBytes("모두에게"));
+            await Until(() => gotB.Any(x => x.Clip.FileName == "B에게만.pdf"), "File for one device reaches that device");
+            await Until(() => gotC.Any(x => x.Clip.AsText() == "모두에게"), "Text after it reaches the other device");
+            Check(!gotC.Any(x => x.Clip.FileName == "B에게만.pdf"), "Other devices skip a file not meant for them");
+
             // Received files list: the shell makes a picture for a received file, on the background thread like the list does.
             {
                 string picture = Path.Combine(downloads, "미리보기.png");

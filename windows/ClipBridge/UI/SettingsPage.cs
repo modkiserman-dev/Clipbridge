@@ -33,7 +33,7 @@ class SettingsPage : Page
         var join = new FlatButton("다른 기기의 코드 입력");
         join.Click += (_, _) => shell.ShowJoin();
         devicesBody.Controls.Add(Row(add, join));
-        list = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Margin = new Padding(0, 12, 0, 0), BackColor = Theme.Surface };
+        list = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Margin = Theme.Pad(0, 12, 0, 0), BackColor = Theme.Surface };
         devicesBody.Controls.Add(list);
         Column.Controls.Add(devices);
 
@@ -162,15 +162,15 @@ class SettingsPage : Page
     static Control LimitRow(string icon, string label, int value, Action<int> changed)
     {
         int h = Theme.ControlHeight;
-        var row = new TableLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 5, RowCount = 1, Margin = new Padding(0, Theme.Scale(6), 0, 0), BackColor = Theme.Surface, Padding = new Padding(0) };
+        var row = new TableLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 5, RowCount = 1, Margin = new Padding(0, Theme.Scale(6), 0, 0), BackColor = Theme.Surface, Padding = Theme.Pad(0) };
         row.RowStyles.Add(new RowStyle(SizeType.Absolute, h));
         foreach (int w in new[] { Theme.Scale(28), Theme.Scale(64), Theme.Scale(280), Theme.Scale(56), Theme.Scale(32) })
             row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, w + (w == Theme.Scale(280) ? Theme.Scale(16) : 0)));
-        Label Cell(string text, Font font, Color color) => new() { Text = text, Font = font, ForeColor = color, AutoSize = false, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(0), UseCompatibleTextRendering = false };
+        Label Cell(string text, Font font, Color color) => new() { Text = text, Font = font, ForeColor = color, AutoSize = false, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, Margin = Theme.Pad(0), UseCompatibleTextRendering = false };
         var glyph = Cell(icon, Theme.Icons, Theme.Muted);
         var name = Cell(label, Theme.Body, Theme.Text);
         var slider = new FlatSlider { Maximum = History.MaxPerKind, Value = Math.Clamp(value, 0, History.MaxPerKind), Width = Theme.Scale(280), Height = h, Margin = new Padding(0, 0, Theme.Scale(16), 0), Anchor = AnchorStyles.Left };
-        var number = new NumberBox(slider.Value, History.MaxPerKind) { Margin = new Padding(0), Anchor = AnchorStyles.Left };
+        var number = new NumberBox(slider.Value, History.MaxPerKind) { Margin = Theme.Pad(0), Anchor = AnchorStyles.Left };
         var unit = Cell("개", Theme.Body, Theme.Muted);
         unit.Padding = new Padding(Theme.Scale(6), 0, 0, 0);
         var save = new System.Windows.Forms.Timer { Interval = 400 };
@@ -191,7 +191,7 @@ class SettingsPage : Page
         if (IsDisposed) return;
         var state = shell.Sync.State;
         thisDevice.Text = $"이 기기: {state.Name} (Windows)";
-        thisDevice.Margin = new Padding(0, 8, 12, 0);
+        thisDevice.Margin = Theme.Pad(0, 8, 12, 0);
         list.SuspendLayout();
         foreach (Control c in list.Controls.Cast<Control>().ToList()) c.Dispose();
         list.Controls.Clear();
@@ -199,12 +199,12 @@ class SettingsPage : Page
         if (members.Count == 0) list.Controls.Add(Caption("아직 연결된 기기가 없습니다.", Theme.Body, Theme.Muted));
         foreach (var (id, member) in members)
         {
-            var row = new TableLayoutPanel { ColumnCount = 3, RowCount = 1, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Margin = new Padding(0, 4, 0, 4), BackColor = Theme.Surface };
-            row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 40));
+            var row = new TableLayoutPanel { ColumnCount = 3, RowCount = 1, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Margin = Theme.Pad(0, 4, 0, 4), BackColor = Theme.Surface };
+            row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, Theme.Scale(40)));
             row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             var icon = new Label { Text = member.Platform == "windows" ? Theme.IconLaptop : Theme.IconPhone, Font = Theme.BigIcons, AutoSize = true, ForeColor = Theme.Accent, Anchor = AnchorStyles.Left };
-            var name = new Label { Text = $"{member.Name}\n{(member.Platform == "windows" ? "Windows" : "Android")} · 마지막 활동 {Theme.Ago(member.LastSeen)}", AutoSize = true, Font = Theme.Body, ForeColor = Theme.Text, Anchor = AnchorStyles.Left, Margin = new Padding(4, 0, 24, 0) };
+            var name = new Label { Text = $"{member.Name}\n{(member.Platform == "windows" ? "Windows" : "Android")} · 마지막 활동 {Theme.Ago(member.LastSeen)}", AutoSize = true, Font = Theme.Body, ForeColor = Theme.Text, Anchor = AnchorStyles.Left, Margin = Theme.Pad(4, 0, 24, 0) };
             var remove = FlatButton.Danger("삭제");
             remove.Anchor = AnchorStyles.Left;
             string target = id;
@@ -224,11 +224,11 @@ class SettingsPage : Page
 
     static Control Toggle(string title, string description, bool value, Action<bool> changed)
     {
-        var panel = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Margin = new Padding(0, 6, 0, 6), BackColor = Theme.Surface };
-        var box = new CheckBox { Text = title, Checked = value, AutoSize = true, Font = Theme.Bold, ForeColor = Theme.Text, Margin = new Padding(0) };
+        var panel = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Margin = Theme.Pad(0, 6, 0, 6), BackColor = Theme.Surface };
+        var box = new CheckBox { Text = title, Checked = value, AutoSize = true, Font = Theme.Bold, ForeColor = Theme.Text, Margin = Theme.Pad(0) };
         box.CheckedChanged += (_, _) => changed(box.Checked);
         panel.Controls.Add(box);
-        panel.Controls.Add(new Label { Text = description, AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, MaximumSize = new Size(640, 0), Margin = new Padding(20, 0, 0, 0) });
+        panel.Controls.Add(new Label { Text = description, AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, MaximumSize = Theme.Dim(640, 0), Margin = Theme.Pad(20, 0, 0, 0) });
         return panel;
     }
 }
@@ -238,16 +238,16 @@ static class Prompt
 {
     public static string? Show(IWin32Window owner, string title, string message, string value)
     {
-        using var form = new Form { Text = title, FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterParent, MinimizeBox = false, MaximizeBox = false, ShowInTaskbar = false, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Font = Theme.Body, Padding = new Padding(16) };
+        using var form = new Form { Text = title, FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterParent, MinimizeBox = false, MaximizeBox = false, ShowInTaskbar = false, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Font = Theme.Body, Padding = Theme.Pad(16) };
         Theme.Style(form);
         var layout = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, Dock = DockStyle.Fill };
-        var box = new TextBox { Text = value, Width = 320, MaxLength = 40, BackColor = Theme.Background, ForeColor = Theme.Text };
+        var box = new TextBox { Text = value, Width = Theme.Scale(320), MaxLength = 40, BackColor = Theme.Background, ForeColor = Theme.Text };
         var ok = new FlatButton("확인", primary: true) { DialogResult = DialogResult.OK };
         var cancel = new FlatButton("취소") { DialogResult = DialogResult.Cancel };
-        var buttons = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.RightToLeft, Width = 320, Margin = new Padding(0, 12, 0, 0) };
+        var buttons = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.RightToLeft, Width = Theme.Scale(320), Margin = Theme.Pad(0, 12, 0, 0) };
         buttons.Controls.Add(cancel);
         buttons.Controls.Add(ok);
-        layout.Controls.Add(new Label { Text = message, AutoSize = true, MaximumSize = new Size(320, 0), Margin = new Padding(0, 0, 0, 8) });
+        layout.Controls.Add(new Label { Text = message, AutoSize = true, MaximumSize = Theme.Dim(320, 0), Margin = Theme.Pad(0, 0, 0, 8) });
         layout.Controls.Add(box);
         layout.Controls.Add(buttons);
         form.Controls.Add(layout);

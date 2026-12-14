@@ -61,6 +61,13 @@ public static class FileTransfer
     /// </summary>
     public static (string Mime, byte[]? Data, string Name, long Length) Read(string path, long max)
     {
+        var info = Check(path, max);
+        return (MimeFor(info.Name), info.Length <= Protocol.MaxData ? File.ReadAllBytes(path) : null, Protocol.CleanFileName(info.Name), info.Length);
+    }
+
+    /// <summary>Checks that a file can be sent (exists, not a folder, not empty, within the size limit) without reading it.</summary>
+    public static FileInfo Check(string path, long max)
+    {
         if (Directory.Exists(path)) throw new InvalidDataException($"{Path.GetFileName(path)}: 폴더는 보낼 수 없습니다.");
         var info = new FileInfo(path);
         if (!info.Exists) throw new FileNotFoundException($"{info.Name}: 파일을 찾지 못했습니다.");
@@ -68,7 +75,7 @@ public static class FileTransfer
         if (info.Length > max)
             throw new InvalidDataException($"{info.Name}: {Megabytes(info.Length)}라서 보낼 수 없습니다. 최대 {Megabytes(max)}입니다." +
                 (max == Protocol.MaxData ? " 개인 중계 서버를 쓰면 500 MB까지 보낼 수 있습니다." : ""));
-        return (MimeFor(info.Name), info.Length <= Protocol.MaxData ? File.ReadAllBytes(path) : null, Protocol.CleanFileName(info.Name), info.Length);
+        return info;
     }
 
     static readonly Dictionary<string, string> Types = new(StringComparer.OrdinalIgnoreCase)

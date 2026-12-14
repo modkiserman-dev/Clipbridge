@@ -198,6 +198,8 @@ class Sync(private val relay: Relay, val state: DeviceState, private val platfor
                     state.seeMember(from, m.name ?: "", null, null, m.time)
                     // The sender asks when it has not heard from some devices lately: answer so it shows this one as online.
                     if (m.ask == true && m.time > Crypto.now() - 600_000) sendHello()
+                    // A file sent only to some devices: the others skip it without downloading anything.
+                    if (m.to != null && state.deviceId !in m.to) return
                     val clip = readClip(group, m, ev) ?: return
                     val key = if (clip.dataFile != null) "f:" + m.sha else Protocol.echoKey(clip.mime, clip.data, clip.fileName)
                     if (remembered(sentKeys, key)) {
@@ -376,14 +378,14 @@ class Sync(private val relay: Relay, val state: DeviceState, private val platfor
         relay.publish(g.server, g.topic, Protocol.encode(m, g.encKey, Protocol.MSG_AAD), null)
     }
 
-    /** Encrypts and sends a clip to every device in the group. */
-    suspend fun send(mime: String, data: ByteArray, id: String = UUID.randomUUID().toString(), fileName: String? = null): Clip = withContext(Dispatchers.IO) {
+    /** Encrypts and sends a clip to every device in the group, or only to the device ids in [to]. */
+    suspend fun send(mime: String, data: ByteArray, id: String = UUID.randomUUID().toString(), fileName: String? = null, to: List<String>? = null): Clip = withContext(Dispatchers.IO) {
         Protocol.validateContent(mime, data, fileName)
         val g = state.currentGroup
         val inline = fileName == null && mime == "text/plain" && data.size <= Protocol.MAX_INLINE_TEXT
         val ask = needsCheck()
         val m = Message("clip", ask = if (ask) true else null, id = id, from = state.deviceId, name = state.displayName, time = Crypto.now(), mime = mime, size = data.size.toLong(),
-            sha = Crypto.sha(data), text = if (inline) String(data, Charsets.UTF_8) else null, blob = if (inline) null else true, file = fileName)
+            sha = Crypto.sha(data), text = if (inline) String(data, Charsets.UTF_8) else null, blob = if (inline) null else true, file = fileName, to = to)
         val blob = if (inline) null else Crypto.seal(g.encKey, data, Protocol.blobAad(id))
         val started = System.currentTimeMillis()
         relay.publish(g.server, g.topic, Protocol.encode(m, g.encKey, Protocol.MSG_AAD), blob)
