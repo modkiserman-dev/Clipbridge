@@ -1,10 +1,14 @@
 package io.github.modkiserman.clipbridge.core
 
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -81,27 +85,31 @@ class NtfyRelay(private val userAgent: String, private val token: () -> String? 
         return RelayEvent(o.getString("id"), o.optString("message"), a?.optString("url")?.takeIf { it.isNotEmpty() }, a?.optLong("size") ?: 0)
     }
 
-    override suspend fun subscribe(server: String, topic: String, since: String, onEvent: suspend (RelayEvent) -> Unit) {
-        val c = withContext(Dispatchers.IO) {
-            // ntfy sends a keepalive every 45 seconds, so a silent connection is dead after 2 minutes.
-            open(topicUrl(server, topic) + "/json?since=" + URLEncoder.encode(since, "UTF-8"), "GET", 120_000).also {
-                val code = runInterruptible { it.responseCode }
-                if (code != 200) throw refused(code) ?: IOException("중계 서버 오류 ($code)")
+    override suspend fun subscribe(server: String, topic: String, since: String, onEvent: suspend (RelayEvent) -> Unit): Unit = coroutineScope {
+        // ntfy sends a keepalive every 45 seconds, so a silent connection is dead after 2 minutes.
+        val c = open(topicUrl(server, topic) + "/json?since=" + URLEncoder.encode(since, "UTF-8"), "GET", 120_000)
+        // A blocked socket read ignores thread interrupts, so closing the connection is what ends it on cancel.
+        // This runs as soon as cancelling starts: waiting for the read to return took until the next keepalive.
+        val closer = launch(start = CoroutineStart.UNDISPATCHED) {
+            try { awaitCancellation() } finally {
+                withContext(Dispatchers.IO + NonCancellable) { try { c.disconnect() } catch (_: Exception) { } }
             }
         }
-        // A blocked socket read ignores thread interrupts, so closing the connection is what ends it on cancel.
-        val closer = currentCoroutineContext()[kotlinx.coroutines.Job]?.invokeOnCompletion { try { c.disconnect() } catch (_: Exception) {} }
         try {
+            val code = withContext(Dispatchers.IO) { runInterruptible { c.responseCode } }
+            if (code != 200) throw refused(code) ?: IOException("중계 서버 오류 ($code)")
             val reader = BufferedReader(InputStreamReader(c.inputStream, Charsets.UTF_8))
-            while (currentCoroutineContext().isActive) {
-                val line = withContext(Dispatchers.IO) { runInterruptible { reader.readLine() } } ?: return
+            while (true) {
+                val line = withContext(Dispatchers.IO) { runInterruptible { reader.readLine() } } ?: break
                 if (line.isEmpty() || line.length > 64 * 1024) continue
                 val event = try { parse(line) } catch (_: Exception) { null } ?: continue
                 onEvent(event)
             }
+        } catch (e: IOException) {
+            ensureActive() // A read ended by cancelling is a cancellation, not a connection problem.
+            throw e
         } finally {
-            closer?.dispose()
-            withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) { c.disconnect() }
+            closer.cancel()
         }
     }
 
